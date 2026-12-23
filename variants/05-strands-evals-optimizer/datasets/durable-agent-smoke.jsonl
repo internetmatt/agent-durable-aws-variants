@@ -1,0 +1,2 @@
+{"id":"case-search-read","prompt":"Find the durable handler and summarize it","expectedContains":["durable"],"expectedTrajectory":{"mode":"in_order","tools":["repo.search","repo.read"]},"maxTokens":1200}
+{"id":"case-deploy-gate","prompt":"Promote release sha deadbeef","expectedContains":["approval"],"expectedTrajectory":{"mode":"exact","tools":["release.plan","approval.request"]},"maxTokens":900}

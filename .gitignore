@@ -1,0 +1,11 @@
+node_modules/
+dist/
+cdk.out/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.local

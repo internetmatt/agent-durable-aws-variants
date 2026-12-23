@@ -1,0 +1,12 @@
+[project]
+name = "variant-05-strands-evals-optimizer"
+version = "0.1.0"
+description = "Strands Evals pattern: TrajectoryEvaluator, multi-turn simulator, OutcomeReceipt ledger, and budget-constrained harness optimization."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+strands = [
+  "strands-agents>=0.1.0",
+  "strands-agents-evals>=0.1.0",
+]

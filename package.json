@@ -1,0 +1,19 @@
+{
+  "name": "agent-durable-aws-variants",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Portable durable agent execution contracts and runnable AWS variants (Strands Harness SDK, Lambda Durable Functions, DynamoDBSaver, strands-dynamodb-storage, Strands Evals, Temporal on AgentCore, CDK v2).",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "build": "pnpm -r run build",
+    "cdk:synth": "pnpm --filter @agent-durable/cdk run synth",
+    "cdk:test": "pnpm --filter @agent-durable/cdk run test",
+    "test:python": "python3 -m unittest discover -s variants/03-strands-dynamodb-storage/tests -v && python3 -m unittest discover -s variants/04-langgraph-dynamodb-saver/tests -v && python3 -m unittest discover -s variants/05-strands-evals-optimizer/tests -v && python3 -m unittest discover -s variants/06-temporal-agentcore-preview/tests -v"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

@@ -1,0 +1,13 @@
+[project]
+name = "variant-03-strands-dynamodb-storage"
+version = "0.1.0"
+description = "Single-table DynamoDB + S3 offload storage adapter aligned with strands-dynamodb-storage."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+aws = [
+  "boto3>=1.36.0",
+  "strands-agents>=0.1.0",
+  "strands-dynamodb-storage>=0.1.0",
+]

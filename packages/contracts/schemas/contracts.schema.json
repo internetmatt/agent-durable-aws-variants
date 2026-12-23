@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/agent-durable-aws-variants/contracts.schema.json",
+  "title": "Portable Durable Agent Contracts",
+  "$defs": {
+    "ToolTrajectorySpan": {
+      "type": "object",
+      "required": ["index", "callId", "toolName", "status", "durationMs", "inputDigest", "outputDigest"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "callId": { "type": "string" },
+        "toolName": { "type": "string" },
+        "status": { "enum": ["ok", "error", "blocked"] },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "inputDigest": { "type": "string" },
+        "outputDigest": { "type": "string" }
+      }
+    },
+    "ApprovalDecisionPayload": {
+      "type": "object",
+      "required": ["approved", "decidedBy", "scopeRevision"],
+      "properties": {
+        "approved": { "type": "boolean" },
+        "decidedBy": { "type": "string" },
+        "scopeRevision": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    },
+    "OutcomeReceipt": {
+      "type": "object",
+      "required": [
+        "receiptId",
+        "taskId",
+        "taskClass",
+        "harness",
+        "model",
+        "builder",
+        "verifier",
+        "passedFirstTry",
+        "accepted",
+        "reviewFindings",
+        "tokens",
+        "costUsd",
+        "latencyMs",
+        "recordedAt"
+      ],
+      "properties": {
+        "receiptId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskClass": { "enum": ["code", "review", "research", "ops", "voice", "ui"] },
+        "harness": { "type": "string" },
+        "model": { "type": "string" },
+        "builder": { "type": "string" },
+        "verifier": { "type": "string" },
+        "passedFirstTry": { "type": "boolean" },
+        "accepted": { "type": "boolean" },
+        "reviewFindings": { "type": "integer", "minimum": 0 },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "costUsd": { "type": "number", "minimum": 0 },
+        "latencyMs": { "type": "number", "minimum": 0 },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "variants/01-strands-harness-sdk"
+  - "variants/02-lambda-durable-loop"
+  - "variants/07-strands-lambda-durable"
+  - "variants/08-projecto-sdk"
+  - "examples/*"
+  - "infra/cdk"
+
+allowBuilds:
+  esbuild: true

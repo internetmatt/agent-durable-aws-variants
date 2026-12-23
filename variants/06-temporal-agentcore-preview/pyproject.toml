@@ -1,0 +1,11 @@
+[project]
+name = "variant-06-temporal-agentcore-preview"
+version = "0.1.0"
+description = "Temporal workflow/activity + HITL signal pattern targeting Amazon Bedrock AgentCore Runtime (pre-release)."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+temporal = [
+  "temporalio>=1.9.0",
+]
