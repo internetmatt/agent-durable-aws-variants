@@ -302,3 +302,5 @@ export function createStrandsDurableWorkflow(deps: StrandsDurableAgentDeps) {
     };
   };
 }
+
+export * from "./factory-run.js";

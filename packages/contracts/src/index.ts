@@ -253,3 +253,5 @@ export function scoreTrajectory(
     reason: passed ? "all expected tools invoked (any order)" : `matched ${hits}/${expectedTools.length} tools`,
   };
 }
+
+export * from "./scenario-ir.js";
