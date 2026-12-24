@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "synth": "cdk synth --strict",
+    "synth": "cdk synth --strict --path-metadata false --version-reporting false",
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {

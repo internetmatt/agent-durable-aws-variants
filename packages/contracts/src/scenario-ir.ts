@@ -3,7 +3,7 @@ import { sha256Hex, type ToolTrajectorySpan } from "./index.js";
 export const SCENARIO_IR_VERSION = "scenario.ir.v1" as const;
 
 /**
- * Typed runner destinations per ROCKIE-20261223-003 / 004:
+ * Typed runner destinations for scenario execution:
  * - "replay": Projecto native runtime/trace & replay layer (historically `@projecto/theater`
  *   until an approved package rename lands).
  * - "playwright": Web UI runner (`trace.zip` + `video.mp4` + `weave-trace.jsonl`).

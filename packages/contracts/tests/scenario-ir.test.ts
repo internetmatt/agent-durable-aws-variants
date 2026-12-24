@@ -24,7 +24,7 @@ Feature: Durable software factory
 
   Scenario: Approving in Slack produces a draft pull request
     Given a run awaiting approval
-    When Matt taps Approve in Slack
+    When an operator taps Approve in Slack
     Then a Spot claims the run and does the work
     And the work's artifacts are saved in S3 under the trace id
     And a draft pull request is opened on an "iggy/" branch with the trace id
@@ -33,7 +33,7 @@ Feature: Durable software factory
 
   Scenario: Rejecting stops the run
     Given a run awaiting approval
-    When Matt taps Reject in Slack
+    When an operator taps Reject in Slack
     Then the run is "rejected"
     And no work is done and no pull request is opened
 
@@ -100,7 +100,7 @@ const FACTORY_REGISTRY: StepDefinitionContract[] = [
   { id: "run.stored", pattern: /^a run is stored as "([^"]+)" with a trace id$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false, extractParams: (m) => ({ status: m[1] }) },
   { id: "slack.card", pattern: /^Slack shows an approval card with Approve and Reject$/, runner: "playwright", adapterVersion: "1.0.0", uiProofOnly: true },
   { id: "given.awaiting", pattern: /^a run awaiting approval$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false },
-  { id: "slack.tap", pattern: /^Matt taps (Approve|Reject) in Slack$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false, extractParams: (m) => ({ action: m[1] }) },
+  { id: "slack.tap", pattern: /^an operator taps (Approve|Reject) in Slack$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false, extractParams: (m) => ({ action: m[1] }) },
   { id: "spot.claim_work", pattern: /^a Spot claims the run and does the work$/, runner: "replay", adapterVersion: "1.0.0", uiProofOnly: false },
   { id: "s3.artifacts", pattern: /^the work's artifacts are saved in S3 under the trace id$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false },
   { id: "gh.draft_pr", pattern: /^a draft pull request is opened on an "([^"]+)" branch with the trace id$/, runner: "api", adapterVersion: "1.0.0", uiProofOnly: false, extractParams: (m) => ({ prefix: m[1] }) },

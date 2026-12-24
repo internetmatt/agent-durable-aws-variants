@@ -78,7 +78,7 @@ export interface DurableFactoryRunDeps {
   }>;
   /** Idempotency lookup: GET /repos/{owner}/{repo}/pulls?head={owner}:iggy/{traceId}&state=all */
   findExistingPrByBranch: (ownerRepo: string, branch: string) => Promise<FactoryDraftPr | null>;
-  /** Deliberately draft-only PR creation — zero merge capability (Matt alone merges). */
+  /** Deliberately draft-only PR creation — zero merge capability (human operator alone merges). */
   openDraftPr: (input: {
     ownerRepo: string;
     branch: string;

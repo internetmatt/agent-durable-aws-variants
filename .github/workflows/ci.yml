@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ts-and-cdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.13.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @agent-durable/cdk run synth > /dev/null
+      - run: pnpm --filter @agent-durable/cdk run synth -- -c ephemeralDev=true > /dev/null
+
+  python-and-aws-emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --upgrade pip && pip install boto3 "moto[dynamodb,s3,server]"
+      - run: python -m unittest discover -s variants/03-strands-dynamodb-storage/tests -v
+      - run: python -m unittest discover -s variants/04-langgraph-dynamodb-saver/tests -v
+      - run: python -m unittest discover -s variants/05-strands-evals-optimizer/tests -v
+      - run: python -m unittest discover -s variants/06-temporal-agentcore-preview/tests -v
+
+  public-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+      - name: Check tracked files, branch name, and commit messages for sensitive patterns
+        env:
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if git grep -I -n -E '(/Users/|/home/|C:\\Users\\)[A-Za-z0-9._-]+|ghp_|gho_|github_pat_|sk-ant-|AIza|AKIA[0-9A-Z]{16}|xox[baprs]-|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|(192\.168|10\.0\.0|172\.(1[6-9]|2[0-9]|3[0-1]))\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+' -- ':!pnpm-lock.yaml' ':!.github/workflows/ci.yml'; then
+            echo "::error::Public hygiene check found sensitive patterns in tracked files."
+            exit 1
+          fi
+          if printf '%s\n' "$BRANCH_NAME" | grep -Eq '([0-9]{1,3}[-.]){3}[0-9]{1,3}'; then
+            echo "::error::Branch name must not contain IPv4-like sequences: $BRANCH_NAME"
+            exit 1
+          fi
+          COMMIT_MSGS="$(git log -n 20 --format='%s%n%b')"
+          if printf '%s\n' "$COMMIT_MSGS" | grep -E '(/Users/|/home/|C:\\Users\\)[A-Za-z0-9._-]+|ghp_|gho_|github_pat_|sk-ant-|AIza|AKIA[0-9A-Z]{16}|xox[baprs]-|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY'; then
+            echo "::error::Commit messages contain sensitive paths or secret prefixes."
+            exit 1
+          fi
+          if printf '%s\n' "$COMMIT_MSGS" | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | grep -vq '^127\.0\.0\.1$'; then
+            echo "::error::Commit messages must not contain non-loopback IPv4 addresses."
+            exit 1
+          fi
+          echo "PUBLIC_HYGIENE_CLEAN"
