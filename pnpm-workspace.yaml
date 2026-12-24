@@ -5,6 +5,7 @@ packages:
   - "variants/07-strands-lambda-durable"
   - "variants/08-projecto-sdk"
   - "variants/09-durable-mcp-hub"
+  - "variants/10-pi-agent-durable-bridge"
   - "examples/*"
   - "infra/cdk"
 

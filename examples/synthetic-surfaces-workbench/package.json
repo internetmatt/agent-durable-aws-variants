@@ -1,0 +1,22 @@
+{
+  "name": "@agent-durable/example-synthetic-surfaces-workbench",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "dev": "node --import tsx src/server.ts"
+  },
+  "dependencies": {
+    "@agent-durable/contracts": "workspace:*",
+    "@agent-durable/variant-01-strands-harness": "workspace:*",
+    "@agent-durable/variant-07-strands-lambda-durable": "workspace:*",
+    "@agent-durable/variant-10-pi-agent-durable-bridge": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
