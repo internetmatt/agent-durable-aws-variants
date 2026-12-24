@@ -6,17 +6,25 @@ import {
   buildStashMountEntry,
   computeScopeRevision,
   createEd25519AuditSigner,
+  evaluateCredentialBinding,
   evaluateDeciderGate,
   evaluateManagedMcpRequest,
+  redactSensitivePreview,
   sha256Hex,
   type CheckpointRecord,
   type CheckpointStore,
+  type CredentialBindingPolicy,
   type DeciderQuestion,
   type DeciderResult,
   type EvidenceLevel,
   type MaestroFlowReport,
   type ManagedMcpPolicy,
+  type MultiplayerRoomCoordinator,
+  type PeerNetworkKind,
   type PlaywrightSandboxBundle,
+  type SandboxCapabilities,
+  type SecretNamespace,
+  type SecretProviderPort,
   type SignedAuditEnvelope,
   type StepDefinitionContract,
   type StepRunnerKind,
@@ -161,6 +169,14 @@ export interface DurableMcpHubDeps {
     question: DeciderQuestion;
     text: string;
   }) => Promise<DeciderResult> | DeciderResult;
+  readonly secretProvider?: SecretProviderPort;
+  readonly roomCoordinator?: MultiplayerRoomCoordinator;
+  readonly credentialBinding?: CredentialBindingPolicy;
+  readonly sandboxCapabilities?: SandboxCapabilities;
+  readonly egressFetch?: (
+    url: string,
+    init: { method: string; headers: Record<string, string> },
+  ) => Promise<{ status: number; text: () => Promise<string> }>;
 }
 
 export interface JsonRpcRequest {
@@ -193,6 +209,11 @@ const ALL_TOOLS = [
   { name: "scenarios.execute", description: "Normalize Playwright and Maestro execution evidence into StepExecutionReceipts." },
   { name: "pipeline.run", description: "Advance a durable build/test/deploy/runtime_verify pipeline with HITL approval gates." },
   { name: "voice.control", description: "Control session walkie-talkie PTT, 2-stage barge-in, interrupt, and turn-taking presets." },
+  { name: "rooms.claim_task", description: "Atomically claim a multiplayer room task lease over Tailscale or VPN." },
+  { name: "rooms.release_task", description: "Release a multiplayer room task lease." },
+  { name: "rooms.approve_proposal", description: "Approve or reject a room proposal with independent verifier enforcement." },
+  { name: "secrets.list_keys", description: "List secret key names only (never values) from OpenBao or 1Password." },
+  { name: "secrets.proxy_request", description: "Execute an outbound request with server-side secret injection (raw value never returned)." },
 ] as const;
 
 function parseFileUri(uri: string): { tenantId: string; workspace: string; relativePath: string } | null {
@@ -251,6 +272,7 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
   async function handleRpc(
     request: JsonRpcRequest,
     bearerToken: string | undefined,
+    observedPeerId?: string,
   ): Promise<JsonRpcResponse> {
     const id = request.id ?? null;
 
@@ -270,7 +292,7 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
       };
     }
 
-    const authResult = deps.auth.verifySessionToken(bearerToken, nowSec());
+    const authResult = deps.auth.verifySessionToken(bearerToken, nowSec(), observedPeerId);
     if (!authResult.ok) {
       recordAudit(null, request.method, { denied: authResult.reason });
       return rpcError(id, -32001, `Unauthorized: ${authResult.reason}`);
@@ -693,6 +715,178 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
         };
       }
 
+      if (toolName === "rooms.claim_task") {
+        if (!deps.roomCoordinator) {
+          return rpcError(id, -32004, "Room coordinator not configured");
+        }
+        const peer = {
+          network: (claims.peerNetwork ?? "loopback") as PeerNetworkKind,
+          peerId: claims.peerId ?? observedPeerId ?? claims.deviceId,
+          userId: String(args.userId ?? claims.approvedByUserId),
+          deviceId: claims.deviceId,
+        };
+        const res = deps.roomCoordinator.claimTask({
+          roomId: String(args.roomId ?? ""),
+          taskId: String(args.taskId ?? ""),
+          peer,
+          leaseSeconds: Number(args.leaseSeconds ?? 300),
+          nowEpochSeconds: nowSec(),
+        });
+        recordAudit(claims, "tools/call:rooms.claim_task", {
+          roomId: args.roomId,
+          taskId: args.taskId,
+          claimed: res.claimed,
+        });
+        return { jsonrpc: "2.0", id, result: res };
+      }
+
+      if (toolName === "rooms.release_task") {
+        if (!deps.roomCoordinator) {
+          return rpcError(id, -32004, "Room coordinator not configured");
+        }
+        const peer = {
+          network: (claims.peerNetwork ?? "loopback") as PeerNetworkKind,
+          peerId: claims.peerId ?? observedPeerId ?? claims.deviceId,
+          userId: String(args.userId ?? claims.approvedByUserId),
+          deviceId: claims.deviceId,
+        };
+        const res = deps.roomCoordinator.releaseTask({
+          roomId: String(args.roomId ?? ""),
+          taskId: String(args.taskId ?? ""),
+          peer,
+        });
+        recordAudit(claims, "tools/call:rooms.release_task", {
+          roomId: args.roomId,
+          taskId: args.taskId,
+          released: res.released,
+        });
+        return { jsonrpc: "2.0", id, result: res };
+      }
+
+      if (toolName === "rooms.approve_proposal") {
+        if (!deps.roomCoordinator) {
+          return rpcError(id, -32004, "Room coordinator not configured");
+        }
+        const peer = {
+          network: (claims.peerNetwork ?? "loopback") as PeerNetworkKind,
+          peerId: claims.peerId ?? observedPeerId ?? claims.deviceId,
+          userId: String(args.userId ?? claims.approvedByUserId),
+          deviceId: claims.deviceId,
+        };
+        const res = deps.roomCoordinator.approveProposal({
+          roomId: String(args.roomId ?? ""),
+          proposalId: String(args.proposalId ?? ""),
+          verifierPeer: peer,
+          scopeRevision: String(args.scopeRevision ?? ""),
+          decision: (args.decision === "rejected" ? "rejected" : "approved"),
+        });
+        recordAudit(claims, "tools/call:rooms.approve_proposal", {
+          roomId: args.roomId,
+          proposalId: args.proposalId,
+          accepted: res.accepted,
+        });
+        return { jsonrpc: "2.0", id, result: res };
+      }
+
+      if (toolName === "secrets.list_keys") {
+        if (!deps.secretProvider) {
+          return rpcError(id, -32004, "Secret provider not configured");
+        }
+        const namespace = (args.namespace === "identities" ? "identities" : "app") as SecretNamespace;
+        try {
+          const keys = await deps.secretProvider.listKeys(namespace);
+          recordAudit(claims, "tools/call:secrets.list_keys", {
+            provider: deps.secretProvider.kind,
+            namespace,
+            keyCount: keys.length,
+          });
+          return { jsonrpc: "2.0", id, result: { provider: deps.secretProvider.kind, namespace, keys } };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          recordAudit(claims, "tools/call:secrets.list_keys", { namespace, denied: message });
+          return rpcError(id, -32003, `Forbidden: ${message}`);
+        }
+      }
+
+      if (toolName === "secrets.proxy_request") {
+        if (!deps.secretProvider || !deps.credentialBinding || !deps.egressFetch) {
+          return rpcError(id, -32004, "Secret proxy not fully configured");
+        }
+        const namespace = (args.namespace === "identities" ? "identities" : "app") as SecretNamespace;
+        const secretKey = String(args.secretKey ?? "");
+        const targetUrl = new URL(String(args.url ?? ""));
+        const method = String(args.method ?? "GET").toUpperCase() as
+          | "GET"
+          | "HEAD"
+          | "POST"
+          | "PUT"
+          | "PATCH"
+          | "DELETE";
+        const port = targetUrl.port ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80;
+        const policyDecision = evaluateCredentialBinding({
+          sandboxCapabilities: deps.sandboxCapabilities ?? { supportsPerBinaryRules: true },
+          binding: deps.credentialBinding,
+          request: {
+            host: targetUrl.hostname,
+            port,
+            path: targetUrl.pathname,
+            method,
+          },
+        });
+        if (!policyDecision.allowed) {
+          recordAudit(claims, "tools/call:secrets.proxy_request", {
+            secretKey,
+            host: targetUrl.hostname,
+            denied: policyDecision.reason,
+          });
+          return rpcError(id, -32003, `Forbidden by credential binding: ${policyDecision.reason}`);
+        }
+
+        const headers: Record<string, string> = {};
+        if (policyDecision.injectCredential) {
+          try {
+            const resolved = await deps.secretProvider.resolveScoped({
+              namespace,
+              only: [secretKey],
+            });
+            const value = resolved[secretKey];
+            if (!value) {
+              return rpcError(id, -32004, `Secret key not found: ${secretKey}`);
+            }
+            headers[policyDecision.headerName] = `Bearer ${value}`;
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            recordAudit(claims, "tools/call:secrets.proxy_request", { secretKey, denied: message });
+            return rpcError(id, -32003, `Forbidden: ${message}`);
+          }
+        }
+
+        const upstream = await deps.egressFetch(targetUrl.toString(), { method, headers });
+        const rawBody = await upstream.text();
+        // Scrub both well-known secret patterns and the exact injected secret value if echoed upstream.
+        let safeBody = redactSensitivePreview(rawBody);
+        if (policyDecision.injectCredential && headers[policyDecision.headerName]) {
+          const rawVal = headers[policyDecision.headerName]!.replace(/^Bearer\s+/, "");
+          if (rawVal) safeBody = safeBody.split(rawVal).join("[REDACTED]");
+        }
+        recordAudit(claims, "tools/call:secrets.proxy_request", {
+          provider: deps.secretProvider.kind,
+          secretKey,
+          host: targetUrl.hostname,
+          status: upstream.status,
+          injected: policyDecision.injectCredential,
+        });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            status: upstream.status,
+            injected: policyDecision.injectCredential,
+            bodyPreview: safeBody.slice(0, 512),
+          },
+        };
+      }
+
       return rpcError(id, -32601, `Unknown tool: ${toolName}`);
     }
 
@@ -755,6 +949,8 @@ export function createNodeHttpServer(
           principalKind: String(body.principalKind ?? "device") as PrincipalKind,
           principalId: String(body.principalId ?? ""),
           deviceId: String(body.deviceId ?? ""),
+          peerNetwork: typeof body.peerNetwork === "string" ? (body.peerNetwork as PeerNetworkKind) : undefined,
+          peerId: typeof body.peerId === "string" ? body.peerId : undefined,
           requestedTools: Array.isArray(body.requestedTools) ? (body.requestedTools as string[]) : [],
           requestedResourcePrefixes: Array.isArray(body.requestedResourcePrefixes)
             ? (body.requestedResourcePrefixes as string[])
@@ -796,7 +992,9 @@ export function createNodeHttpServer(
       }
       if (req.method === "POST" && url.pathname === "/mcp") {
         const body = (await readJsonBody(req)) as unknown as JsonRpcRequest;
-        const rpcRes = await hub.handleRpc(body, extractBearer(req.headers.authorization));
+        const peerHeader = req.headers["x-peer-identity"];
+        const observedPeerId = typeof peerHeader === "string" ? peerHeader : undefined;
+        const rpcRes = await hub.handleRpc(body, extractBearer(req.headers.authorization), observedPeerId);
         sendJson(res, 200, rpcRes);
         return;
       }
@@ -827,7 +1025,8 @@ export function createLambdaMcpHandler(hub: DurableMcpHub) {
     if (event.requestContext.http.method === "POST" && event.rawPath === "/mcp") {
       const rpcReq = JSON.parse(event.body ?? "{}") as JsonRpcRequest;
       const authHeader = event.headers?.authorization ?? event.headers?.Authorization;
-      const rpcRes = await hub.handleRpc(rpcReq, extractBearer(authHeader));
+      const observedPeerId = event.headers?.["x-peer-identity"] ?? event.headers?.["X-Peer-Identity"];
+      const rpcRes = await hub.handleRpc(rpcReq, extractBearer(authHeader), observedPeerId);
       return {
         statusCode: 200,
         headers: { "content-type": "application/json" },

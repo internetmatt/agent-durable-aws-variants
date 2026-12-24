@@ -17,6 +17,8 @@ export interface DeviceAuthorizationRecord {
   readonly principalKind: PrincipalKind;
   readonly principalId: string;
   readonly deviceId: string;
+  readonly peerNetwork?: "tailscale" | "vpn" | "loopback";
+  readonly peerId?: string;
   readonly requestedTools: readonly string[];
   readonly requestedResourcePrefixes: readonly string[];
   readonly expiresAtEpochSeconds: number;
@@ -28,6 +30,8 @@ export interface McpSessionClaims {
   readonly principalKind: PrincipalKind;
   readonly principalId: string;
   readonly deviceId: string;
+  readonly peerNetwork?: "tailscale" | "vpn" | "loopback";
+  readonly peerId?: string;
   readonly tenantId: string;
   readonly approvedByUserId: string;
   readonly browserSessionId: string;
@@ -112,6 +116,8 @@ export class McpSessionAuthManager {
     principalKind: PrincipalKind;
     principalId: string;
     deviceId: string;
+    peerNetwork?: "tailscale" | "vpn" | "loopback";
+    peerId?: string;
     requestedTools: readonly string[];
     requestedResourcePrefixes: readonly string[];
     nowEpochSeconds: number;
@@ -135,6 +141,8 @@ export class McpSessionAuthManager {
       principalKind: input.principalKind,
       principalId: input.principalId,
       deviceId: input.deviceId,
+      peerNetwork: input.peerNetwork,
+      peerId: input.peerId,
       requestedTools: [...input.requestedTools],
       requestedResourcePrefixes: [...input.requestedResourcePrefixes],
       expiresAtEpochSeconds,
@@ -189,6 +197,8 @@ export class McpSessionAuthManager {
       principalKind: pending.principalKind,
       principalId: pending.principalId,
       deviceId: pending.deviceId,
+      peerNetwork: pending.peerNetwork,
+      peerId: pending.peerId,
       tenantId: input.browserSession.tenantId,
       approvedByUserId: input.browserSession.userId,
       browserSessionId: input.browserSession.sessionId,
@@ -217,6 +227,7 @@ export class McpSessionAuthManager {
   verifySessionToken(
     token: string | undefined,
     nowEpochSeconds: number,
+    observedPeerId?: string,
   ): { ok: true; claims: McpSessionClaims } | { ok: false; reason: string } {
     if (!token) return { ok: false, reason: "missing_token" };
     const parts = token.split(".");
@@ -240,6 +251,9 @@ export class McpSessionAuthManager {
     }
     if (this.revokedDeviceIds.has(claims.deviceId)) {
       return { ok: false, reason: "device_revoked" };
+    }
+    if (claims.peerId && observedPeerId !== claims.peerId) {
+      return { ok: false, reason: "peer_identity_mismatch" };
     }
     return { ok: true, claims };
   }
