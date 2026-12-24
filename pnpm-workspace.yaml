@@ -4,6 +4,7 @@ packages:
   - "variants/02-lambda-durable-loop"
   - "variants/07-strands-lambda-durable"
   - "variants/08-projecto-sdk"
+  - "variants/09-durable-mcp-hub"
   - "examples/*"
   - "infra/cdk"
 
