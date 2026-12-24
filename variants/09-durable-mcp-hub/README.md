@@ -9,6 +9,8 @@ Single Streamable HTTP + JSON-RPC 2.0 control plane (`2025-06-18`) for devices, 
 3. **Cross-Harness Durable State:** Checkpoints >350 KB auto-offload to gzip blob storage (swap `InMemoryBlobCheckpointStore` with the DynamoDB + S3 adapter from Variants `03`/`04`).
 4. **Strands Stash & Decider:** `files://` resources expose redacted progressive-disclosure previews (`buildStashMountEntry`). `decider.classify` enforces System-1 confidence thresholds and escalates high-risk or low-confidence actions to `approval.request`.
 5. **Tamper-Evident Audit:** Every tool/resource access produces an Ed25519-signed envelope (`verifyEd25519AuditEnvelope`) derived with a domain-separated seed.
+6. **Durable Scenarios, Maestro & Pipeline Gates:** `scenarios.discover`, `scenarios.groom`, `scenarios.execute` (Playwright + Maestro + Replay `uiProofOnly` receipts), and `pipeline.run` (`build -> test -> deploy -> runtime_verify` with mandatory `approval.request` gates before deploy/runtime).
+7. **Local Walkie-Talkie & Barge-In Voice:** `voice.control` drives push-to-talk, backchannel filtering, 2-stage `duck` -> `flush` barge-in, hard interrupt, and mechanical `spoken_untrusted` mutation refusal.
 
 ## Client Integration Snippets
 

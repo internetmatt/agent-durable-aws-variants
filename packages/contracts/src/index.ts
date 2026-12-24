@@ -257,3 +257,4 @@ export function scoreTrajectory(
 export * from "./scenario-ir.js";
 export * from "./factory-adapters.js";
 export * from "./enterprise-guardrails.js";
+export * from "./voice-realtime.js";

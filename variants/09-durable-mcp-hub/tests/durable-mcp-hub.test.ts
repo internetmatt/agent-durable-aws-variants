@@ -16,8 +16,18 @@ import {
 describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, durable state, Decider, Ed25519 audit)", () => {
   const secretSeed = "hub-ed25519-audit-signing-seed-001";
   const tokenKey = "hub-hmac-session-signing-key-001";
-  const ceilingTools = ["skills.*", "files.*", "state.*", "decider.*", "approval.*", "audit.*"];
-  const ceilingPrefixes = ["skills://", "files://tenant-a/", "state://tenant-a/"];
+  const ceilingTools = [
+    "skills.*",
+    "files.*",
+    "state.*",
+    "decider.*",
+    "approval.*",
+    "audit.*",
+    "scenarios.*",
+    "pipeline.*",
+    "voice.*",
+  ];
+  const ceilingPrefixes = ["skills://", "scenarios://", "files://tenant-a/", "state://tenant-a/"];
 
   function createFixtureHub(nowRef = { t: 1_000 }) {
     const auth = new McpSessionAuthManager({
@@ -38,6 +48,9 @@ describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, dur
           { method: "tools/call", toolGlob: "decider.*" },
           { method: "tools/call", toolGlob: "approval.*" },
           { method: "tools/call", toolGlob: "audit.*" },
+          { method: "tools/call", toolGlob: "scenarios.*" },
+          { method: "tools/call", toolGlob: "pipeline.*" },
+          { method: "tools/call", toolGlob: "voice.*" },
         ],
       },
       skills: [
@@ -344,5 +357,235 @@ describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, dur
     } finally {
       await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
+  });
+
+  it("discovers, grooms, and executes durable Gherkin scenarios with Playwright and Maestro receipts", async () => {
+    const { auth, hub } = createFixtureHub();
+    const dev = auth.startDeviceAuthorization({
+      principalKind: "agent",
+      principalId: "pi-roam",
+      deviceId: "dev-pi-roam",
+      requestedTools: ceilingTools,
+      requestedResourcePrefixes: ceilingPrefixes,
+      nowEpochSeconds: 1_000,
+    });
+    const token = auth.approveDeviceInBrowserSession({
+      userCode: dev.userCode,
+      browserSession: {
+        sessionId: "browser-scen",
+        userId: "operator-1",
+        tenantId: "tenant-a",
+        allowedTools: ceilingTools,
+        allowedResourcePrefixes: ceilingPrefixes,
+      },
+      ceilingTools,
+      ceilingResourcePrefixes: ceilingPrefixes,
+      ceilingVersion: "ceil-v1",
+      ttlSeconds: 3600,
+      nowEpochSeconds: 1_001,
+    }).sessionToken;
+
+    const discovered = await hub.handleRpc(
+      {
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "scenarios.discover",
+          arguments: {
+            featureText: "Feature: Mobile approval\n  Scenario: Operator approves in app\n    When operator taps Approve\n    Then receipt is saved\n",
+          },
+        },
+      },
+      token,
+    );
+    const scenarioId = (discovered.result as { scenarios: Array<{ durableScenarioId: string }> }).scenarios[0]!.durableScenarioId;
+    assert.ok(scenarioId.startsWith("sc-"));
+
+    const groomed = await hub.handleRpc(
+      {
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "scenarios.groom",
+          arguments: {
+            durableScenarioId: scenarioId,
+            runners: ["playwright", "maestro"],
+            riskTier: "high",
+            evidenceLevel: "fixture",
+            owner: "qa-lead",
+            acceptanceNotes: "Verify both web and mobile flows.",
+          },
+        },
+      },
+      token,
+    );
+    assert.equal((groomed.result as { groomRevision: number }).groomRevision, 1);
+
+    const executed = await hub.handleRpc(
+      {
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "scenarios.execute",
+          arguments: {
+            durableScenarioId: scenarioId,
+            runId: "run-scen-1",
+            playwrightBundle: {
+              runId: "pw-1",
+              startedAtEpochMs: 1000,
+              events: [{ tsMs: 1100, action: "click", target: "Approve", status: "pass", durationMs: 40 }],
+            },
+            maestroReport: {
+              runId: "m-1",
+              flowName: "approve-flow",
+              platform: "ios",
+              startedAtEpochMs: 2000,
+              commands: [{ command: "tapOn", target: "Approve", status: "COMPLETED", startedAtMs: 2100, durationMs: 60 }],
+            },
+          },
+        },
+      },
+      token,
+    );
+    const receipts = (executed.result as { receipts: Array<{ runner: string; uiProofOnly: boolean; status: string }> }).receipts;
+    assert.equal(receipts.length, 2);
+    assert.deepEqual(receipts.map((r) => r.runner), ["playwright", "maestro"]);
+    assert.equal(receipts.every((r) => r.uiProofOnly && r.status === "passed"), true);
+  });
+
+  it("gates deploy/runtime_verify pipelines behind HITL approval and blocks spoken_untrusted", async () => {
+    const { auth, hub } = createFixtureHub();
+    const dev = auth.startDeviceAuthorization({
+      principalKind: "agent",
+      principalId: "pi-cli",
+      deviceId: "dev-pi-cli",
+      requestedTools: ceilingTools,
+      requestedResourcePrefixes: ceilingPrefixes,
+      nowEpochSeconds: 1_000,
+    });
+    const token = auth.approveDeviceInBrowserSession({
+      userCode: dev.userCode,
+      browserSession: {
+        sessionId: "browser-pipe",
+        userId: "operator-1",
+        tenantId: "tenant-a",
+        allowedTools: ceilingTools,
+        allowedResourcePrefixes: ceilingPrefixes,
+      },
+      ceilingTools,
+      ceilingResourcePrefixes: ceilingPrefixes,
+      ceilingVersion: "ceil-v1",
+      ttlSeconds: 3600,
+      nowEpochSeconds: 1_001,
+    }).sessionToken;
+
+    const buildRes = await hub.handleRpc(
+      { id: 1, method: "tools/call", params: { name: "pipeline.run", arguments: { runId: "p-1", targetRef: "rev-a", stage: "build" } } },
+      token,
+    );
+    assert.equal((buildRes.result as { status: string }).status, "completed");
+
+    // Replaying completed build is idempotent
+    const buildReplay = await hub.handleRpc(
+      { id: 2, method: "tools/call", params: { name: "pipeline.run", arguments: { runId: "p-1", targetRef: "rev-a", stage: "build" } } },
+      token,
+    );
+    assert.equal((buildReplay.result as { replayed: boolean }).replayed, true);
+
+    // Spoken untrusted voice turn CANNOT trigger deploy
+    const spokenBlocked = await hub.handleRpc(
+      {
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "pipeline.run",
+          arguments: { runId: "p-1", targetRef: "rev-a", stage: "deploy", authority: "spoken_untrusted" },
+        },
+      },
+      token,
+    );
+    assert.equal(spokenBlocked.error?.code, -32003);
+    assert.match(spokenBlocked.error?.message ?? "", /spoken_authority_blocked/);
+
+    // Explicit request parks approval with exact scopeRevision
+    const parked = await hub.handleRpc(
+      { id: 4, method: "tools/call", params: { name: "pipeline.run", arguments: { runId: "p-1", targetRef: "rev-a", stage: "deploy" } } },
+      token,
+    );
+    const parkedBody = parked.result as { status: string; approvalId: string; scopeRevision: string };
+    assert.equal(parkedBody.status, "awaiting_approval");
+
+    // Supplying matching approval completes deploy
+    const deployed = await hub.handleRpc(
+      {
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "pipeline.run",
+          arguments: {
+            runId: "p-1",
+            targetRef: "rev-a",
+            stage: "deploy",
+            approval: { approvalId: parkedBody.approvalId, scopeRevision: parkedBody.scopeRevision },
+          },
+        },
+      },
+      token,
+    );
+    assert.equal((deployed.result as { status: string }).status, "completed");
+  });
+
+  it("drives walkie-talkie PTT, backchannel ignore, and 2-stage barge-in via voice.control", async () => {
+    const { auth, hub } = createFixtureHub();
+    const dev = auth.startDeviceAuthorization({
+      principalKind: "device",
+      principalId: "spot-workstation",
+      deviceId: "dev-spot-1",
+      requestedTools: ceilingTools,
+      requestedResourcePrefixes: ceilingPrefixes,
+      nowEpochSeconds: 1_000,
+    });
+    const token = auth.approveDeviceInBrowserSession({
+      userCode: dev.userCode,
+      browserSession: {
+        sessionId: "browser-voice",
+        userId: "operator-1",
+        tenantId: "tenant-a",
+        allowedTools: ceilingTools,
+        allowedResourcePrefixes: ceilingPrefixes,
+      },
+      ceilingTools,
+      ceilingResourcePrefixes: ceilingPrefixes,
+      ceilingVersion: "ceil-v1",
+      ttlSeconds: 3600,
+      nowEpochSeconds: 1_001,
+    }).sessionToken;
+
+    await hub.handleRpc(
+      { id: 1, method: "tools/call", params: { name: "voice.control", arguments: { sessionId: "v-1", action: "assistant_start", responseId: "r-9" } } },
+      token,
+    );
+
+    const ignored = await hub.handleRpc(
+      { id: 2, method: "tools/call", params: { name: "voice.control", arguments: { sessionId: "v-1", action: "transcript", text: "yeah" } } },
+      token,
+    );
+    assert.equal((ignored.result as { outcome: { bargeInTriggered: boolean } }).outcome.bargeInTriggered, false);
+
+    const barge = await hub.handleRpc(
+      { id: 3, method: "tools/call", params: { name: "voice.control", arguments: { sessionId: "v-1", action: "transcript", text: "stop run maestro" } } },
+      token,
+    );
+    const bargeBody = barge.result as { outcome: { bargeInTriggered: boolean }; emittedEvents: string[] };
+    assert.equal(bargeBody.outcome.bargeInTriggered, true);
+    assert.ok(bargeBody.emittedEvents.includes("duck:0.2:80"));
+    assert.ok(bargeBody.emittedEvents.includes("flush"));
+    assert.ok(bargeBody.emittedEvents.includes("cancel:r-9"));
+
+    const ptt = await hub.handleRpc(
+      { id: 4, method: "tools/call", params: { name: "voice.control", arguments: { sessionId: "v-1", action: "ptt_down" } } },
+      token,
+    );
+    assert.equal((ptt.result as { outcome: { state: string } }).outcome.state, "listening_ptt");
   });
 });

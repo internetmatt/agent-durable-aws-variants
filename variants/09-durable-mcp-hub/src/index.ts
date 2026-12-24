@@ -13,9 +13,22 @@ import {
   type CheckpointStore,
   type DeciderQuestion,
   type DeciderResult,
+  type EvidenceLevel,
+  type MaestroFlowReport,
   type ManagedMcpPolicy,
+  type PlaywrightSandboxBundle,
   type SignedAuditEnvelope,
+  type StepDefinitionContract,
+  type StepRunnerKind,
+  type VoiceAuthority,
+  type VoiceTurnTakingPreset,
 } from "@agent-durable/contracts";
+import {
+  DurablePipelineController,
+  DurableScenarioStore,
+  createVoiceControllerMap,
+  type PipelineStage,
+} from "./scenarios-pipeline.js";
 import {
   McpSessionAuthManager,
   matchesPattern,
@@ -25,6 +38,7 @@ import {
 } from "./session-auth.js";
 
 export * from "./session-auth.js";
+export * from "./scenarios-pipeline.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18" as const;
 
@@ -174,6 +188,11 @@ const ALL_TOOLS = [
   { name: "decider.classify", description: "Run a System-1 Decider confidence gate." },
   { name: "approval.request", description: "Park a durable exact-action approval request for a human operator." },
   { name: "audit.list_signed", description: "Return Ed25519-signed runtime audit envelopes." },
+  { name: "scenarios.discover", description: "Discover Gherkin scenarios and assign deterministic durable IDs." },
+  { name: "scenarios.groom", description: "Groom a discovered scenario with runners, risk tier, owner, and evidence level." },
+  { name: "scenarios.execute", description: "Normalize Playwright and Maestro execution evidence into StepExecutionReceipts." },
+  { name: "pipeline.run", description: "Advance a durable build/test/deploy/runtime_verify pipeline with HITL approval gates." },
+  { name: "voice.control", description: "Control session walkie-talkie PTT, 2-stage barge-in, interrupt, and turn-taking presets." },
 ] as const;
 
 function parseFileUri(uri: string): { tenantId: string; workspace: string; relativePath: string } | null {
@@ -209,6 +228,10 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
   const auditLog: SignedAuditEnvelope[] = [];
   const pendingApprovals = new Map<string, PendingHubApproval>();
   const nowSec = deps.nowEpochSeconds ?? (() => Math.floor(Date.now() / 1000));
+  const nowIso = () => new Date(nowSec() * 1000).toISOString();
+  const scenarioStore = new DurableScenarioStore(nowIso);
+  const pipelineController = new DurablePipelineController(nowIso);
+  const voiceControllers = createVoiceControllerMap();
 
   function recordAudit(claims: McpSessionClaims | null, endpoint: string, body: unknown): SignedAuditEnvelope {
     const envelope = auditSigner.sign({
@@ -260,6 +283,9 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
       if (isResourceAllowed("skills://index", claims)) {
         resources.push({ uri: "skills://index", name: "Skills Index", mimeType: "application/json" });
       }
+      if (isResourceAllowed("scenarios://index", claims)) {
+        resources.push({ uri: "scenarios://index", name: "Durable Scenarios Index", mimeType: "application/json" });
+      }
       for (const skill of deps.skills) {
         const uri = `skills://${skill.id}/SKILL.md`;
         if (isResourceAllowed(uri, claims)) {
@@ -285,6 +311,16 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
       if (!isResourceAllowed(uri, claims)) {
         recordAudit(claims, `resources/read:${uri}`, { denied: "resource_scope_denied" });
         return rpcError(id, -32003, "Forbidden: resource outside session token scope");
+      }
+
+      if (uri === "scenarios://index") {
+        const list = scenarioStore.list();
+        recordAudit(claims, "resources/read:scenarios://index", { count: list.length });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(list) }] },
+        };
       }
 
       if (uri === "skills://index") {
@@ -531,6 +567,130 @@ export function createDurableMcpHub(deps: DurableMcpHubDeps) {
 
       if (toolName === "audit.list_signed") {
         return { jsonrpc: "2.0", id, result: { verifier: auditSigner.verifier, envelopes: [...auditLog] } };
+      }
+
+      if (toolName === "scenarios.discover") {
+        const featureText = String(args.featureText ?? "");
+        const registry = Array.isArray(args.registry) ? (args.registry as StepDefinitionContract[]) : undefined;
+        const discovered = scenarioStore.discover({ featureText, registry });
+        recordAudit(claims, "tools/call:scenarios.discover", {
+          count: discovered.length,
+          ids: discovered.map((d) => d.durableScenarioId),
+        });
+        return { jsonrpc: "2.0", id, result: { scenarios: discovered } };
+      }
+
+      if (toolName === "scenarios.groom") {
+        const updated = scenarioStore.groom({
+          durableScenarioId: String(args.durableScenarioId ?? ""),
+          runners: Array.isArray(args.runners) ? (args.runners as StepRunnerKind[]) : undefined,
+          riskTier: args.riskTier as "low" | "medium" | "high" | undefined,
+          acceptanceNotes: typeof args.acceptanceNotes === "string" ? args.acceptanceNotes : undefined,
+          evidenceLevel: args.evidenceLevel as EvidenceLevel | undefined,
+          owner: typeof args.owner === "string" ? args.owner : undefined,
+        });
+        recordAudit(claims, "tools/call:scenarios.groom", {
+          durableScenarioId: updated.durableScenarioId,
+          groomRevision: updated.groomRevision,
+        });
+        return { jsonrpc: "2.0", id, result: updated };
+      }
+
+      if (toolName === "scenarios.execute") {
+        const outcome = scenarioStore.execute({
+          durableScenarioId: String(args.durableScenarioId ?? ""),
+          runId: typeof args.runId === "string" ? args.runId : undefined,
+          revisionSha: typeof args.revisionSha === "string" ? args.revisionSha : undefined,
+          playwrightBundle: args.playwrightBundle as PlaywrightSandboxBundle | undefined,
+          maestroReport: args.maestroReport as MaestroFlowReport | undefined,
+        });
+        recordAudit(claims, "tools/call:scenarios.execute", {
+          durableScenarioId: outcome.durableScenarioId,
+          runId: outcome.runId,
+          receiptCount: outcome.receipts.length,
+        });
+        return { jsonrpc: "2.0", id, result: outcome };
+      }
+
+      if (toolName === "pipeline.run") {
+        const runId = String(args.runId ?? "");
+        const targetRef = String(args.targetRef ?? "main");
+        const stage = String(args.stage ?? "build") as PipelineStage;
+        const authority = (args.authority as VoiceAuthority | undefined) ?? "explicit_approved";
+        const approval = args.approval as { approvalId: string; scopeRevision: string } | undefined;
+        try {
+          const outcome = pipelineController.runStage({
+            runId,
+            targetRef,
+            stage,
+            authority,
+            approval,
+            parkApproval: (packet) => {
+              const approvalId = crypto.randomUUID();
+              pendingApprovals.set(approvalId, {
+                approvalId,
+                tenantId: claims.tenantId,
+                sessionId: packet.sessionId,
+                requestedByDeviceId: claims.deviceId,
+                action: packet.action,
+                prompt: packet.prompt,
+                scopeRevision: packet.scopeRevision,
+                status: "pending",
+                createdAt: nowIso(),
+              });
+              return { approvalId, scopeRevision: packet.scopeRevision };
+            },
+          });
+          recordAudit(claims, "tools/call:pipeline.run", {
+            runId,
+            stage,
+            status: outcome.status,
+            replayed: outcome.replayed,
+          });
+          return { jsonrpc: "2.0", id, result: outcome };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          recordAudit(claims, "tools/call:pipeline.run", { runId, stage, denied: message });
+          return rpcError(id, -32003, `Forbidden: ${message}`);
+        }
+      }
+
+      if (toolName === "voice.control") {
+        const sessionKey = `${claims.tenantId}::${String(args.sessionId ?? claims.deviceId)}`;
+        const action = String(args.action ?? "status");
+        const { controller, events } = voiceControllers.getOrCreate(sessionKey);
+        const eventsBefore = events.length;
+        let payload: unknown;
+        switch (action) {
+          case "ptt_down":
+            payload = { state: controller.pttDown() };
+            break;
+          case "ptt_up":
+            payload = { state: controller.pttUp() };
+            break;
+          case "assistant_start":
+            payload = { state: controller.assistantAudioStart(String(args.responseId ?? "resp-local")) };
+            break;
+          case "transcript":
+            payload = controller.onUserTranscript(String(args.text ?? ""), args.isFinal !== false);
+            break;
+          case "interrupt":
+            payload = controller.interrupt();
+            break;
+          case "set_preset":
+            payload = { config: controller.setPreset(String(args.preset ?? "conversational") as VoiceTurnTakingPreset) };
+            break;
+          default:
+            payload = controller.snapshot();
+            break;
+        }
+        const emittedEvents = events.slice(eventsBefore);
+        recordAudit(claims, "tools/call:voice.control", { action, emittedEvents });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { action, outcome: payload, emittedEvents, snapshot: controller.snapshot() },
+        };
       }
 
       return rpcError(id, -32601, `Unknown tool: ${toolName}`);
