@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  createPublicGuideIntervention,
   sha256Hex,
   type HarnessHook,
   type HarnessIntervention,
@@ -82,6 +83,11 @@ export interface CodemodeToolAdapterOptions {
   toolName?: string;
   /** Optional abort signal passed to sandbox execution. */
   signal?: AbortSignal;
+  /**
+   * When true, enforces the ADR 0001 / `site.descriptor.v1` zero-tool `public-guide` wall:
+   * strips all tools, attaches `createPublicGuideIntervention()`, and refuses sandbox execution.
+   */
+  publicGuide?: boolean;
 }
 
 /**
@@ -102,7 +108,11 @@ export function createCodemodeToolHandler(options: CodemodeToolAdapterOptions): 
 } {
   const toolName = options.toolName ?? "execute_code";
   const hooks = options.hooks ?? [];
-  const interventions = options.interventions ?? [];
+  const isPublicGuide = options.publicGuide === true;
+  const effectiveTools: PiCodemodeTool[] = isPublicGuide ? [] : options.tools;
+  const interventions: HarnessIntervention[] = isPublicGuide
+    ? [...(options.interventions ?? []), createPublicGuideIntervention()]
+    : [...(options.interventions ?? [])];
   const trajectory: ToolTrajectorySpan[] = [];
 
   const codemodeToolSpec: CodemodeToolSpec = {
@@ -125,6 +135,32 @@ export function createCodemodeToolHandler(options: CodemodeToolAdapterOptions): 
     args: Record<string, unknown>,
     ctx: HarnessTurnContext,
   ): Promise<CodemodeSummary> => {
+    if (isPublicGuide) {
+      const blockedSpan: ToolTrajectorySpan = {
+        index: trajectory.length,
+        callId: `pg-${crypto.randomUUID().slice(0, 8)}`,
+        toolName,
+        status: "blocked",
+        durationMs: 0,
+        inputDigest: sha256Hex(args).slice(0, 16),
+        outputDigest: sha256Hex({ blocked: "public_guide_zero_tool_wall" }).slice(0, 16),
+      };
+      trajectory.push(blockedSpan);
+      for (const hook of hooks) {
+        await hook.afterTool?.(ctx, blockedSpan);
+      }
+      return {
+        ok: false,
+        error: {
+          kind: "public_guide_zero_tool_wall",
+          message: `Tool execution denied in zero-tool public-guide mode (${toolName}).`,
+        },
+        output: [],
+        callCount: 0,
+        blockedCalls: [{ tool: toolName, reason: "public_guide_zero_tool_wall" }],
+      };
+    }
+
     const code = typeof args.code === "string" ? args.code : "";
     if (!code.trim()) {
       return {
@@ -138,7 +174,7 @@ export function createCodemodeToolHandler(options: CodemodeToolAdapterOptions): 
 
     const blockedCalls: Array<{ tool: string; reason: string }> = [];
 
-    const wrappedTools: PiCodemodeTool[] = options.tools.map((tool) => ({
+    const wrappedTools: PiCodemodeTool[] = effectiveTools.map((tool) => ({
       name: tool.name,
       description: tool.description,
       execute: async (rawToolArgs: unknown, execOpts: { signal?: AbortSignal }) => {
@@ -247,4 +283,23 @@ export function createCodemodeToolHandler(options: CodemodeToolAdapterOptions): 
     codemodeToolSpec,
     getTrajectory: () => [...trajectory],
   };
+}
+
+/**
+ * Convenience constructor for zero-tool, read-only `public-guide` endpoints (ADR 0001 /
+ * `site.descriptor.v1`). Refuses every tool and sandbox invocation by construction.
+ */
+export function createPublicGuideCodemodeHandler(options: {
+  hooks?: HarnessHook[];
+  toolName?: string;
+} = {}) {
+  return createCodemodeToolHandler({
+    tools: [],
+    hooks: options.hooks,
+    toolName: options.toolName,
+    publicGuide: true,
+    createSandbox: () => {
+      throw new Error("public_guide_zero_tool_wall:sandbox_forbidden");
+    },
+  });
 }

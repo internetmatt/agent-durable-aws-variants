@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import type { ChatMessage, HarnessTurnContext, ToolCallRequest } from "@agent-durable/contracts";
+import {
+  validateSafeEndpointUrl,
+  type ChatMessage,
+  type HarnessTurnContext,
+  type SiteVisibility,
+  type ToolCallRequest,
+} from "@agent-durable/contracts";
 import {
   createAnthropicModelAdapter,
   createGeminiModelAdapter,
@@ -35,6 +41,7 @@ export interface LiteLLMModelAdapterOptions {
   extraHeaders?: Record<string, string>;
   temperature?: number;
   maxTokens?: number;
+  visibility?: SiteVisibility;
   fetchImpl?: GatewayFetch;
 }
 
@@ -49,6 +56,7 @@ export interface OpenRouterModelAdapterOptions {
   extraHeaders?: Record<string, string>;
   temperature?: number;
   maxTokens?: number;
+  visibility?: SiteVisibility;
   fetchImpl?: GatewayFetch;
 }
 
@@ -61,6 +69,7 @@ export interface ColabModelAdapterOptions {
   extraHeaders?: Record<string, string>;
   temperature?: number;
   maxTokens?: number;
+  visibility?: SiteVisibility;
   fetchImpl?: GatewayFetch;
 }
 
@@ -78,6 +87,7 @@ export interface ResolveModelAdapterOptions {
   tags?: string[];
   temperature?: number;
   maxTokens?: number;
+  visibility?: SiteVisibility;
   fetchImpl?: GatewayFetch;
 }
 
@@ -85,16 +95,18 @@ export interface ResolveModelAdapterOptions {
  * Normalizes a gateway base URL so both bare origins (`http://host:4000`) and versioned bases
  * (`http://host:4000/v1`, `https://openrouter.ai/api/v1`) resolve cleanly without double `/v1`.
  */
-function trimTrailingSlashes(value: string): string {
-  let s = value.trim();
-  while (s.endsWith("/")) {
-    s = s.slice(0, -1);
+export function normalizeChatCompletionsUrl(
+  baseUrl: string,
+  options: { visibility?: SiteVisibility; requireHttps?: boolean } = {},
+): string {
+  const requireHttps =
+    options.requireHttps ??
+    (options.visibility === "private" || options.visibility === "public");
+  const check = validateSafeEndpointUrl(baseUrl, { requireHttps });
+  if (!check.ok) {
+    throw new Error(`Invalid LiteLLM gateway URL (${check.reason})`);
   }
-  return s;
-}
-
-export function normalizeChatCompletionsUrl(baseUrl: string): string {
-  const trimmed = trimTrailingSlashes(baseUrl);
+  const trimmed = check.normalized;
   if (trimmed.endsWith("/chat/completions")) {
     return trimmed;
   }
@@ -157,7 +169,9 @@ function extractChoiceText(content: unknown): string {
  * - Extracts `estimatedCostUsd` from `x-litellm-response-cost`, `x-openrouter-cost`, or `usage.cost`
  */
 export function createLiteLLMModelAdapter(options: LiteLLMModelAdapterOptions): ModelAdapter {
-  const endpoint = normalizeChatCompletionsUrl(options.baseUrl);
+  const endpoint = normalizeChatCompletionsUrl(options.baseUrl, {
+    visibility: options.visibility,
+  });
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   return async (messages: ChatMessage[], ctx: HarnessTurnContext): Promise<ModelTurnOutput> => {
