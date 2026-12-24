@@ -162,8 +162,16 @@ export interface ProjectoMemoryAdapterOptions {
  * - `POST   /api/projecto/memory/search`
  * - `DELETE /api/projecto/memory/:id`
  */
+function trimTrailingSlashes(value: string): string {
+  let s = value.trim();
+  while (s.endsWith("/")) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
 export function createProjectoMemoryAdapter(options: ProjectoMemoryAdapterOptions): AgentMemoryPort {
-  const baseUrl = options.baseUrl.trim().replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   const authHeaders = (): Record<string, string> => {

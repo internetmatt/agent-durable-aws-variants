@@ -85,8 +85,16 @@ export interface ResolveModelAdapterOptions {
  * Normalizes a gateway base URL so both bare origins (`http://host:4000`) and versioned bases
  * (`http://host:4000/v1`, `https://openrouter.ai/api/v1`) resolve cleanly without double `/v1`.
  */
+function trimTrailingSlashes(value: string): string {
+  let s = value.trim();
+  while (s.endsWith("/")) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
 export function normalizeChatCompletionsUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  const trimmed = trimTrailingSlashes(baseUrl);
   if (trimmed.endsWith("/chat/completions")) {
     return trimmed;
   }

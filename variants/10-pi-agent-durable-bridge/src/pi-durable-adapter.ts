@@ -297,7 +297,10 @@ export class PiDurableCheckpointStore implements CheckpointStore {
     const limit = this.options.inlineByteLimit ?? DEFAULT_INLINE_CHECKPOINT_BYTES;
     const serialized = JSON.stringify(payload);
     const bytes = Buffer.byteLength(serialized, "utf8");
-    const prefix = (this.options.blobUriPrefix ?? "pi-durable://blobs").replace(/\/+$/, "");
+    let prefix = (this.options.blobUriPrefix ?? "pi-durable://blobs").trim();
+    while (prefix.endsWith("/")) {
+      prefix = prefix.slice(0, -1);
+    }
 
     let storedRecord: CheckpointRecord;
     let envelopePayload: Record<string, unknown> | undefined;

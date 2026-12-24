@@ -82,9 +82,28 @@ export interface SlackConnector {
   verifyAndHandleInteractiveAction(input: SlackInteractiveWebhookInput): Promise<SlackActionOutcome>;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let s = value.trim();
+  while (s.endsWith("/")) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+function trimEdgeSlashes(value: string): string {
+  let s = value.trim();
+  while (s.startsWith("/")) {
+    s = s.slice(1);
+  }
+  while (s.endsWith("/")) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
 export function createSlackConnector(options: SlackConnectorOptions): SlackConnector {
   const gateway = options.gateway ?? new SlackApprovalGateway();
-  const apiBaseUrl = (options.apiBaseUrl ?? "https://slack.com/api").replace(/\/+$/, "");
+  const apiBaseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://slack.com/api");
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   const postSlackApi = async (
@@ -221,9 +240,9 @@ export interface GitHubConnector {
  * Deliberately exposes ZERO merge endpoints or methods — human operators alone merge.
  */
 export function createGitHubConnector(options: GitHubConnectorOptions): GitHubConnector {
-  const ownerRepo = options.ownerRepo.trim().replace(/^\/+|\/+$/g, "");
+  const ownerRepo = trimEdgeSlashes(options.ownerRepo);
   const [owner = ""] = ownerRepo.split("/");
-  const apiBaseUrl = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/+$/, "");
+  const apiBaseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://api.github.com");
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   const headers = (): Record<string, string> => ({
