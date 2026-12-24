@@ -4,7 +4,7 @@
  * Notifications, and Email.
  */
 export function renderWorkbenchHtml(): string {
-  return `<!doctype html>
+  return String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
