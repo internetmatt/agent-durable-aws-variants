@@ -72,6 +72,9 @@ describe("site.descriptor.v1, safe URL validator, and PublicGuide guard", () => 
     assert.equal(sanitizeSiteNavigationPath("//evil.example", nav).ok, false);
     assert.equal(sanitizeSiteNavigationPath("https://evil.example/x", nav).ok, false);
     assert.equal(sanitizeSiteNavigationPath("javascript:void(0)", nav).ok, false);
+    assert.equal(sanitizeSiteNavigationPath("vbscript:msgbox(1)", nav).ok, false);
+    assert.equal(sanitizeSiteNavigationPath("data:text/html,<script>", nav).ok, false);
+    assert.equal(sanitizeSiteNavigationPath("\\evil.example", nav).ok, false);
     assert.equal(sanitizeSiteNavigationPath("/a/../b", nav).ok, false);
     assert.equal(sanitizeSiteNavigationPath("/a%2fb", nav).ok, false);
     assert.equal(sanitizeSiteNavigationPath("/ok?token=leak", nav).ok, false);
