@@ -151,6 +151,12 @@ describe("Variant 08: Using Projecto as an SDK", () => {
 
     const receiptCall = server.calls.find((c) => c.url.endsWith("/api/projecto/harness-sessions/receipts"));
     assert.ok(receiptCall, "verified OutcomeReceipt recorded via Projecto SDK");
+    assert.equal(
+      server.calls.filter(
+        (c) => c.url.endsWith("/api/supply-chain/transaction") && c.body?.kind === "tool.span",
+      ).length,
+      1,
+    );
   });
 
   it("exposes Projecto local infra health, batch evals, swarm loops, and timeline logs", async () => {

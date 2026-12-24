@@ -114,6 +114,11 @@ describe("Variant 07: Combined Strands Harness + AWS Lambda Durable Functions", 
     assert.equal(searchCalls, 1);
     assert.equal(modelCalls, 3);
     assert.equal(deployCalls, 1);
+    assert.equal(recorder.recordedSpans.length, 2);
+    assert.deepEqual(
+      recorder.recordedSpans.map((s) => s.toolName),
+      ["repo.search", "deploy.prod"],
+    );
   });
 
   it("self-heals when reviewer returns decision='revised' instead of terminating", async () => {

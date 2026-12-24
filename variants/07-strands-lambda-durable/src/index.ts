@@ -150,14 +150,20 @@ export function createStrandsDurableWorkflow(deps: StrandsDurableAgentDeps) {
         }
       }
 
-      for (const hook of hooks) await hook.beforeModel?.(ctx);
-      const modelOut = await durable.step(`model-iter-${iter}`, () =>
-        deps.model([...ctx.messages], ctx),
-      );
+      const modelOut = await durable.step(`model-iter-${iter}`, async () => {
+        for (const hook of hooks) await hook.beforeModel?.(ctx);
+        const out = await deps.model([...ctx.messages], ctx);
+        const hookCtx: HarnessTurnContext = {
+          ...ctx,
+          tokensUsed: ctx.tokensUsed + (out.tokensUsed ?? 0),
+          estimatedCostUsd: ctx.estimatedCostUsd + (out.estimatedCostUsd ?? 0),
+        };
+        for (const hook of hooks) await hook.afterModel?.(hookCtx, out.text);
+        return out;
+      });
       ctx.tokensUsed += modelOut.tokensUsed ?? 0;
       ctx.estimatedCostUsd += modelOut.estimatedCostUsd ?? 0;
       finalOutput = modelOut.text;
-      for (const hook of hooks) await hook.afterModel?.(ctx, modelOut.text);
 
       const toolCalls = modelOut.toolCalls ?? [];
       if (toolCalls.length === 0) {
@@ -235,33 +241,40 @@ export function createStrandsDurableWorkflow(deps: StrandsDurableAgentDeps) {
 
         if (replanRequested) break;
 
-        for (const hook of hooks) await hook.beforeTool?.(ctx, req);
-        const toolOutcome = await durable.step(`tool-iter-${iter}-${req.callId}`, async () => {
+        const spanIndex = trajectory.length;
+        const { toolOutcome, span } = await durable.step(`tool-iter-${iter}-${req.callId}`, async () => {
+          for (const hook of hooks) await hook.beforeTool?.(ctx, req);
           const handler = deps.tools[req.toolName];
-          if (!handler) return { ok: false, output: null, error: `Unknown tool: ${req.toolName}` };
-          try {
-            const output = await handler(req.args, ctx);
-            return { ok: true, output, error: undefined };
-          } catch (err) {
-            return {
-              ok: false,
-              output: null,
-              error: err instanceof Error ? err.message : String(err),
-            };
+          let outcome: { ok: boolean; output: unknown; error: string | undefined };
+          if (!handler) {
+            outcome = { ok: false, output: null, error: `Unknown tool: ${req.toolName}` };
+          } else {
+            try {
+              const output = await handler(req.args, ctx);
+              outcome = { ok: true, output, error: undefined };
+            } catch (err) {
+              outcome = {
+                ok: false,
+                output: null,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
           }
+
+          const toolSpan: ToolTrajectorySpan = {
+            index: spanIndex,
+            callId: req.callId,
+            toolName: req.toolName,
+            status: outcome.ok ? "ok" : "error",
+            durationMs: 0,
+            inputDigest: sha256Hex(req.args).slice(0, 16),
+            outputDigest: sha256Hex(outcome.ok ? outcome.output : outcome.error).slice(0, 16),
+          };
+          for (const hook of hooks) await hook.afterTool?.(ctx, toolSpan);
+          return { toolOutcome: outcome, span: toolSpan };
         });
 
-        const span: ToolTrajectorySpan = {
-          index: trajectory.length,
-          callId: req.callId,
-          toolName: req.toolName,
-          status: toolOutcome.ok ? "ok" : "error",
-          durationMs: 0,
-          inputDigest: sha256Hex(req.args).slice(0, 16),
-          outputDigest: sha256Hex(toolOutcome.ok ? toolOutcome.output : toolOutcome.error).slice(0, 16),
-        };
         trajectory.push(span);
-        for (const hook of hooks) await hook.afterTool?.(ctx, span);
 
         ctx.messages.push({
           role: "tool",
@@ -271,7 +284,9 @@ export function createStrandsDurableWorkflow(deps: StrandsDurableAgentDeps) {
       }
     }
 
-    for (const hook of hooks) await hook.onTurnComplete?.(ctx, trajectory);
+    await durable.step("hook-turn-complete", async () => {
+      for (const hook of hooks) await hook.onTurnComplete?.(ctx, trajectory);
+    });
 
     let checkpointId: string | undefined;
     if (deps.checkpointStore) {
