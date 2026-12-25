@@ -260,3 +260,6 @@ export * from "./enterprise-guardrails.js";
 export * from "./voice-realtime.js";
 export * from "./secret-provider.js";
 export * from "./multiplayer-rooms.js";
+export * from "./encrypted-at-rest.js";
+export * from "./step-up-auth.js";
+export * from "./patch-bus.js";
