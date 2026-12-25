@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  InMemorySecretProvider,
+  MultiplayerRoomCoordinator,
+  OnePasswordSecretProvider,
   sha256Hex,
   verifyEd25519AuditEnvelope,
   type SignedAuditEnvelope,
@@ -26,6 +29,8 @@ describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, dur
     "scenarios.*",
     "pipeline.*",
     "voice.*",
+    "rooms.*",
+    "secrets.*",
   ];
   const ceilingPrefixes = ["skills://", "scenarios://", "files://tenant-a/", "state://tenant-a/"];
 
@@ -51,6 +56,8 @@ describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, dur
           { method: "tools/call", toolGlob: "scenarios.*" },
           { method: "tools/call", toolGlob: "pipeline.*" },
           { method: "tools/call", toolGlob: "voice.*" },
+          { method: "tools/call", toolGlob: "rooms.*" },
+          { method: "tools/call", toolGlob: "secrets.*" },
         ],
       },
       skills: [
@@ -587,5 +594,210 @@ describe("Variant 09: Durable MCP 2.0 Hub (device auth, skills, Stash files, dur
       token,
     );
     assert.equal((ptt.result as { outcome: { state: string } }).outcome.state, "listening_ptt");
+  });
+
+  it("binds session tokens to Tailscale/VPN peerId and enforces server-side 1Password secret proxy + multiplayer rooms", async () => {
+    const auth = new McpSessionAuthManager({
+      signingKey: tokenKey,
+      deviceAuthBaseUrl: "https://hub.example.test",
+    });
+    const secretVal = "op-secret-value-never-returned-to-client";
+    const opProvider = new OnePasswordSecretProvider({
+      mode: "cli",
+      role: "consumer-read",
+      vaults: {
+        app: { vault: "WorkApp", item: "ApiCreds" },
+        identities: { vault: "WorkIds", item: "Signing" },
+      },
+      keyNames: {
+        app: ["DEPLOY_TOKEN"],
+        identities: ["SIGNING_KEY"],
+      },
+      execOp: (args) => {
+        if (args[1] === "op://WorkApp/ApiCreds/DEPLOY_TOKEN") return secretVal;
+        throw new Error("unexpected_op_ref");
+      },
+    });
+    const rooms = new MultiplayerRoomCoordinator();
+    rooms.createRoom({
+      roomId: "room-work",
+      tenantId: "tenant-a",
+      ownerUserId: "user-a",
+      policy: {
+        allowedNetworks: ["tailscale", "vpn"],
+        requireIndependentVerifier: true,
+      },
+    });
+    rooms.addMember({ roomId: "room-work", actorUserId: "user-a", targetUserId: "user-b", role: "reviewer" });
+    const prop = rooms.proposeAction({
+      roomId: "room-work",
+      proposalId: "prop-mp-1",
+      action: "deploy.preview",
+      packet: { rev: "r1" },
+      builderUserId: "user-a",
+      builderDeviceId: "dev-a",
+    });
+
+    const observedUpstreamHeaders: Array<Record<string, string>> = [];
+    const hub = createDurableMcpHub({
+      auth,
+      auditSigningSeed: secretSeed,
+      mcpPolicy: {
+        strictToolNames: true,
+        pinnedVersions: [MCP_PROTOCOL_VERSION],
+        allowedRules: [
+          { method: "tools/call", toolGlob: "rooms.*" },
+          { method: "tools/call", toolGlob: "secrets.*" },
+        ],
+      },
+      skills: [],
+      secretProvider: opProvider,
+      roomCoordinator: rooms,
+      credentialBinding: {
+        networkRules: [{ host: "api.example.test", port: 443, pathPrefix: "/v1/" }],
+        credentialInjectionRules: [
+          {
+            sourceId: "op-deploy",
+            host: "api.example.test",
+            port: 443,
+            pathPrefix: "/v1/",
+            headerName: "Authorization",
+            placeholder: "Bearer __OP__",
+            scope: "agent",
+            access: "read",
+          },
+        ],
+      },
+      egressFetch: async (_url, init) => {
+        observedUpstreamHeaders.push(init.headers);
+        return { status: 200, text: async () => `echoed ${secretVal}` };
+      },
+      nowEpochSeconds: () => 1_000,
+    });
+
+    const devA = auth.startDeviceAuthorization({
+      principalKind: "device",
+      principalId: "laptop-a",
+      deviceId: "dev-a",
+      peerNetwork: "tailscale",
+      peerId: "ts-peer-1",
+      requestedTools: ["rooms.*", "secrets.*"],
+      requestedResourcePrefixes: ["skills://"],
+      nowEpochSeconds: 1_000,
+    });
+    const tokA = auth.approveDeviceInBrowserSession({
+      userCode: devA.userCode,
+      browserSession: {
+        sessionId: "br-a",
+        userId: "user-a",
+        tenantId: "tenant-a",
+        allowedTools: ["rooms.*", "secrets.*"],
+        allowedResourcePrefixes: ["skills://"],
+      },
+      ceilingTools,
+      ceilingResourcePrefixes: ceilingPrefixes,
+      ceilingVersion: "ceil-v1",
+      ttlSeconds: 3600,
+      nowEpochSeconds: 1_001,
+    }).sessionToken;
+
+    // Wrong peerId rejected even with valid signature
+    const stolenReplay = await hub.handleRpc(
+      { id: 1, method: "tools/call", params: { name: "secrets.list_keys", arguments: { namespace: "app" } } },
+      tokA,
+      "ts-peer-attacker",
+    );
+    assert.equal(stolenReplay.error?.code, -32001);
+    assert.match(stolenReplay.error?.message ?? "", /peer_identity_mismatch/);
+
+    // Matching peer lists key names only and is denied `identities`
+    const keysRes = await hub.handleRpc(
+      { id: 2, method: "tools/call", params: { name: "secrets.list_keys", arguments: { namespace: "app" } } },
+      tokA,
+      "ts-peer-1",
+    );
+    assert.deepEqual((keysRes.result as { keys: string[] }).keys, ["DEPLOY_TOKEN"]);
+
+    const deniedIds = await hub.handleRpc(
+      { id: 3, method: "tools/call", params: { name: "secrets.list_keys", arguments: { namespace: "identities" } } },
+      tokA,
+      "ts-peer-1",
+    );
+    assert.equal(deniedIds.error?.code, -32003);
+
+    // Server-side 1Password proxy injects header upstream and scrubs echoed secret before returning
+    const proxyRes = await hub.handleRpc(
+      {
+        id: 4,
+        method: "tools/call",
+        params: { name: "secrets.proxy_request", arguments: { namespace: "app", secretKey: "DEPLOY_TOKEN", url: "https://api.example.test/v1/status", method: "GET" } },
+      },
+      tokA,
+      "ts-peer-1",
+    );
+    assert.equal(observedUpstreamHeaders[0]?.Authorization, `Bearer ${secretVal}`);
+    const bodyPreview = (proxyRes.result as { bodyPreview: string }).bodyPreview;
+    assert.equal(bodyPreview.includes(secretVal), false);
+    assert.ok(bodyPreview.includes("[REDACTED]"));
+
+    // Confirm audit log never captured the raw secret
+    assert.equal(JSON.stringify(hub.listAuditEnvelopes()).includes(secretVal), false);
+
+    // Room claim & cross-user approval (user-a cannot self-approve; user-b over VPN succeeds)
+    const claimA = await hub.handleRpc(
+      { id: 5, method: "tools/call", params: { name: "rooms.claim_task", arguments: { roomId: "room-work", taskId: "task-1" } } },
+      tokA,
+      "ts-peer-1",
+    );
+    assert.equal((claimA.result as { claimed: boolean }).claimed, true);
+
+    const selfApprove = await hub.handleRpc(
+      {
+        id: 6,
+        method: "tools/call",
+        params: { name: "rooms.approve_proposal", arguments: { roomId: "room-work", proposalId: "prop-mp-1", scopeRevision: prop.scopeRevision, decision: "approved" } },
+      },
+      tokA,
+      "ts-peer-1",
+    );
+    assert.deepEqual(selfApprove.result, { accepted: false, reason: "independent_verifier_required" });
+
+    const devB = auth.startDeviceAuthorization({
+      principalKind: "device",
+      principalId: "laptop-b",
+      deviceId: "dev-b",
+      peerNetwork: "vpn",
+      peerId: "vpn-peer-2",
+      requestedTools: ["rooms.*"],
+      requestedResourcePrefixes: ["skills://"],
+      nowEpochSeconds: 1_000,
+    });
+    const tokB = auth.approveDeviceInBrowserSession({
+      userCode: devB.userCode,
+      browserSession: {
+        sessionId: "br-b",
+        userId: "user-b",
+        tenantId: "tenant-a",
+        allowedTools: ["rooms.*"],
+        allowedResourcePrefixes: ["skills://"],
+      },
+      ceilingTools,
+      ceilingResourcePrefixes: ceilingPrefixes,
+      ceilingVersion: "ceil-v1",
+      ttlSeconds: 3600,
+      nowEpochSeconds: 1_001,
+    }).sessionToken;
+
+    const peerApprove = await hub.handleRpc(
+      {
+        id: 7,
+        method: "tools/call",
+        params: { name: "rooms.approve_proposal", arguments: { roomId: "room-work", proposalId: "prop-mp-1", scopeRevision: prop.scopeRevision, decision: "approved" } },
+      },
+      tokB,
+      "vpn-peer-2",
+    );
+    assert.equal((peerApprove.result as { accepted: boolean }).accepted, true);
+    assert.ok(new InMemorySecretProvider({ role: "consumer-read" }));
   });
 });

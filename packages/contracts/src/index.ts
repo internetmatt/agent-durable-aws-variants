@@ -258,3 +258,5 @@ export * from "./scenario-ir.js";
 export * from "./factory-adapters.js";
 export * from "./enterprise-guardrails.js";
 export * from "./voice-realtime.js";
+export * from "./secret-provider.js";
+export * from "./multiplayer-rooms.js";

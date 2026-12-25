@@ -11,6 +11,7 @@ Single Streamable HTTP + JSON-RPC 2.0 control plane (`2025-06-18`) for devices, 
 5. **Tamper-Evident Audit:** Every tool/resource access produces an Ed25519-signed envelope (`verifyEd25519AuditEnvelope`) derived with a domain-separated seed.
 6. **Durable Scenarios, Maestro & Pipeline Gates:** `scenarios.discover`, `scenarios.groom`, `scenarios.execute` (Playwright + Maestro + Replay `uiProofOnly` receipts), and `pipeline.run` (`build -> test -> deploy -> runtime_verify` with mandatory `approval.request` gates before deploy/runtime).
 7. **Local Walkie-Talkie & Barge-In Voice:** `voice.control` drives push-to-talk, backchannel filtering, 2-stage `duck` -> `flush` barge-in, hard interrupt, and mechanical `spoken_untrusted` mutation refusal.
+8. **Vault KV v2 (Self-Hosted) / 1Password (Work) Secret Parity & Tailscale/VPN Multiplayer Rooms:** Swap `VaultKv2SecretProvider` and `OnePasswordSecretProvider` (Connect REST or `op://` CLI) behind the same `SecretProviderPort` least-privilege role split (`consumer-read` / `identity-reader` / `identity-writer`). `secrets.proxy_request` injects headers server-side and never returns raw secret values. Tokens may be bound to a `peerId` (`x-peer-identity`) so stolen tokens cannot replay from another Tailscale/VPN node.
 
 ## Client Integration Snippets
 
