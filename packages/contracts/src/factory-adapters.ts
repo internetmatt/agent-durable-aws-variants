@@ -68,7 +68,12 @@ export function verifySlackSignature(input: {
   return { ok: true };
 }
 
-export type PendingApprovalStatus = "awaiting_approval" | "approved" | "rejected" | "expired";
+export type PendingApprovalStatus =
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "superseded";
 
 export interface SlackApprovalRecord {
   runId: string;
@@ -79,6 +84,8 @@ export interface SlackApprovalRecord {
   expiresAtEpochSeconds: number;
   decidedBy?: string;
   decidedAtEpochSeconds?: number;
+  supersededAtEpochSeconds?: number;
+  supersededReason?: string;
   deliveryId?: string;
   expiryNotified?: boolean;
 }
@@ -207,6 +214,16 @@ export class SlackApprovalGateway {
       };
     }
 
+    if (rec.status === "superseded") {
+      return {
+        accepted: false,
+        duplicate: false,
+        status: rec.status,
+        shouldTriggerWork: false,
+        reason: "approval_superseded",
+      };
+    }
+
     if (rec.status === "expired" || input.nowEpochSeconds >= rec.expiresAtEpochSeconds) {
       return {
         accepted: false,
@@ -228,6 +245,40 @@ export class SlackApprovalGateway {
       status: rec.status,
       shouldTriggerWork: rec.status === "approved",
     };
+  }
+
+  /** Marks a pending approval as `superseded` (e.g. target Site/PR edited before sign-off). */
+  supersedePendingApproval(
+    runId: string,
+    nowEpochSeconds: number,
+    reason = "target_modified",
+  ): { superseded: boolean; record?: SlackApprovalRecord } {
+    const rec = this.records.get(runId);
+    if (!rec || rec.status !== "awaiting_approval") {
+      return { superseded: false, ...(rec ? { record: { ...rec } } : {}) };
+    }
+    rec.status = "superseded";
+    rec.supersededAtEpochSeconds = nowEpochSeconds;
+    rec.supersededReason = reason;
+    return { superseded: true, record: { ...rec } };
+  }
+
+  /** Bulk-supersedes all pending approvals matching a predicate. */
+  supersedeMatching(
+    predicate: (record: SlackApprovalRecord) => boolean,
+    nowEpochSeconds: number,
+    reason = "target_modified",
+  ): string[] {
+    const supersededIds: string[] = [];
+    for (const rec of this.records.values()) {
+      if (rec.status === "awaiting_approval" && predicate({ ...rec })) {
+        rec.status = "superseded";
+        rec.supersededAtEpochSeconds = nowEpochSeconds;
+        rec.supersededReason = reason;
+        supersededIds.push(rec.runId);
+      }
+    }
+    return supersededIds;
   }
 
   async sweepExpiredApprovals(

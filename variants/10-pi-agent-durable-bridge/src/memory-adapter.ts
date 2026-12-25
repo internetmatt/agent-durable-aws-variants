@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
-import type { HarnessHook, HarnessTurnContext } from "@agent-durable/contracts";
+import {
+  validateSafeEndpointUrl,
+  type HarnessHook,
+  type HarnessTurnContext,
+} from "@agent-durable/contracts";
 import type { ToolHandler, ToolSpec } from "@agent-durable/variant-01-strands-harness";
 import type { GatewayFetch } from "./gateway-adapters.js";
 import type { PiCodemodeTool } from "./pi-codemode-adapter.js";
@@ -153,6 +157,7 @@ export class PiDurableMemoryStore implements AgentMemoryPort {
 export interface ProjectoMemoryAdapterOptions {
   baseUrl: string;
   token?: string;
+  requireHttps?: boolean;
   fetchImpl?: GatewayFetch;
 }
 
@@ -162,16 +167,14 @@ export interface ProjectoMemoryAdapterOptions {
  * - `POST   /api/projecto/memory/search`
  * - `DELETE /api/projecto/memory/:id`
  */
-function trimTrailingSlashes(value: string): string {
-  let s = value.trim();
-  while (s.endsWith("/")) {
-    s = s.slice(0, -1);
-  }
-  return s;
-}
-
 export function createProjectoMemoryAdapter(options: ProjectoMemoryAdapterOptions): AgentMemoryPort {
-  const baseUrl = trimTrailingSlashes(options.baseUrl);
+  const urlCheck = validateSafeEndpointUrl(options.baseUrl, {
+    requireHttps: options.requireHttps,
+  });
+  if (!urlCheck.ok) {
+    throw new Error(`Invalid Projecto memory URL (${urlCheck.reason})`);
+  }
+  const baseUrl = urlCheck.normalized;
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   const authHeaders = (): Record<string, string> => {
@@ -236,6 +239,8 @@ export interface AgentCoreMemoryAdapterOptions {
   ) => Promise<unknown>;
   /** Optional HTTP endpoint alternative for proxied AgentCore Memory calls. */
   endpointUrl?: string;
+  /** Require `https:` when using `endpointUrl`. */
+  requireHttps?: boolean;
   /** Optional async auth header factory (e.g. SigV4 / bearer token). */
   getAuthHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
   fetchImpl?: GatewayFetch;
@@ -249,6 +254,17 @@ export function createAgentCoreMemoryAdapter(options: AgentCoreMemoryAdapterOpti
   if (!options.invokeMemory && !options.endpointUrl) {
     throw new Error("createAgentCoreMemoryAdapter requires either invokeMemory or endpointUrl");
   }
+  let validatedEndpointUrl: string | undefined;
+  if (options.endpointUrl) {
+    const endpointCheck = validateSafeEndpointUrl(options.endpointUrl, {
+      requireHttps: options.requireHttps,
+      trimTrailingSlashes: false,
+    });
+    if (!endpointCheck.ok) {
+      throw new Error(`Invalid AgentCore memory URL (${endpointCheck.reason})`);
+    }
+    validatedEndpointUrl = endpointCheck.normalized;
+  }
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
   const call = async <T>(op: "remember" | "recall" | "forget", payload: Record<string, unknown>): Promise<T> => {
@@ -256,7 +272,7 @@ export function createAgentCoreMemoryAdapter(options: AgentCoreMemoryAdapterOpti
       return (await options.invokeMemory(op, payload)) as T;
     }
     const authHeaders = options.getAuthHeaders ? await options.getAuthHeaders() : {};
-    const res = await fetchImpl(options.endpointUrl!, {
+    const res = await fetchImpl(validatedEndpointUrl!, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ op, payload }),
