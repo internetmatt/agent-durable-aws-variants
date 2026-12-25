@@ -143,7 +143,8 @@ export function createWorkbenchServer(options: { engine?: SyntheticWorkbenchEngi
       if (method === "POST" && url.pathname === "/api/approvals/decide") {
         const body = (await readJsonBody(req)) as unknown as DecideApprovalInput;
         const result = await engine.decideApproval(body);
-        sendJson(res, 200, { ...result, state: engine.getSnapshot() });
+        const statusCode = result.reason === "synthetic_approval_disabled_in_live_mode" ? 403 : 200;
+        sendJson(res, statusCode, { ...result, state: engine.getSnapshot() });
         return;
       }
 

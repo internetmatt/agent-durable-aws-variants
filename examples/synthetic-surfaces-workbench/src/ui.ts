@@ -170,7 +170,7 @@ export function renderWorkbenchHtml(): string {
   }
   .status-tag.awaiting_approval { color: #fde68a; border-color: var(--amber); }
   .status-tag.approved, .status-tag.completed, .status-tag.success { color: #86efac; border-color: var(--green); }
-  .status-tag.rejected, .status-tag.expired, .status-tag.security { color: #fca5a5; border-color: var(--red); }
+  .status-tag.rejected, .status-tag.expired, .status-tag.failed, .status-tag.security { color: #fca5a5; border-color: var(--red); }
   .status-tag.revised, .status-tag.warning { color: #ddd6fe; border-color: var(--purple); }
   .toast {
     position: fixed; bottom: 14px; right: 14px; background: #1e293b; border: 1px solid var(--accent);
@@ -385,7 +385,8 @@ function renderSlack() {
   const d = STATE.data;
   const channels = ["approvals", "ops-alerts", "eng-factory"];
   const msgs = d.slackMessages.filter(m => m.channel === STATE.slackChannel);
-  const actorOptions = Array.from(new Set([...(d.approverAllowlist || ["ops-lead", "sec-reviewer"]), "sandbox-member", "untrusted-guest"]));
+  const baseAllowlist = d.approverAllowlist && d.approverAllowlist.length ? d.approverAllowlist : ["ops-lead", "sec-reviewer"];
+  const actorOptions = Array.from(new Set([...baseAllowlist, "sandbox-member", "untrusted-guest"]));
   if (!actorOptions.includes(STATE.actorId)) {
     STATE.actorId = actorOptions[0];
   }

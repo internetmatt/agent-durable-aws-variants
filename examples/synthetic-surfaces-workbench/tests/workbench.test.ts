@@ -584,4 +584,180 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       });
     }
   });
+
+  it("9. disables synthetic /api/approvals/decide and redacts approverAllowlist in live connector mode", async () => {
+    let githubCalls = 0;
+    const env: NodeJS.ProcessEnv = {
+      GITHUB_OWNER_REPO: "example-org/sandbox-exhibit",
+      SLACK_APPROVER_ALLOWLIST: "U_REAL_OPERATOR",
+      SLACK_SIGNING_SECRET: "live-slack-secret-test-9",
+    };
+    const githubConnector = createGitHubConnector({
+      token: "fake-pat",
+      ownerRepo: "example-org/sandbox-exhibit",
+      fetchImpl: async () => {
+        githubCalls += 1;
+        throw new Error("should_not_be_called");
+      },
+    });
+    const liveEngine = new SyntheticWorkbenchEngine({ env, githubConnector });
+    const live = createWorkbenchServer({ engine: liveEngine });
+    await new Promise<void>((resolve) => {
+      live.server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const liveBase = `http://127.0.0.1:${(live.server.address() as AddressInfo).port}`;
+
+    try {
+      const started = await liveEngine.startRun({
+        prompt: "Deploy release to prod",
+        sourceSurface: "slack",
+        requireApproval: true,
+      });
+      const stateRes = (await (await fetch(`${liveBase}/api/state`)).json()) as WorkbenchSnapshot;
+      assert.deepEqual(stateRes.approverAllowlist, [], "Live mode must not expose operator IDs via /api/state");
+
+      const decideRes = await fetch(`${liveBase}/api/approvals/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runId: started.runId,
+          decision: "approved",
+          actorId: "U_REAL_OPERATOR",
+          sourceSurface: "slack",
+        }),
+      });
+      assert.equal(decideRes.status, 403);
+      const decideBody = (await decideRes.json()) as { accepted: boolean; reason?: string };
+      assert.equal(decideBody.accepted, false);
+      assert.equal(decideBody.reason, "synthetic_approval_disabled_in_live_mode");
+      assert.equal(githubCalls, 0);
+
+      const afterState = (await (await fetch(`${liveBase}/api/state`)).json()) as WorkbenchSnapshot;
+      assert.equal(afterState.runs.find((r) => r.runId === started.runId)?.status, "awaiting_approval");
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        live.server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
+  it("10. fails run and reports connector error when live GitHub PR creation fails (never fabricates a PR URL)", async () => {
+    const linearComments: Array<{ issueId: string; body: string }> = [];
+    const env: NodeJS.ProcessEnv = {
+      GITHUB_OWNER_REPO: "example-org/sandbox-exhibit",
+      GITHUB_BASE_BRANCH: "main",
+      GITHUB_TARGET_FILE: "studies/christmas-tree/index.html",
+      SLACK_CHANNEL_ID: "C_SANDBOX_APPROVALS",
+      SLACK_SIGNING_SECRET: "live-slack-secret-test-10",
+      SLACK_APPROVER_ALLOWLIST: "U_OPERATOR_ALICE",
+      LINEAR_WEBHOOK_SECRET: "live-linear-secret-test-10",
+      LINEAR_TRIGGER_LABEL: "factory-ready",
+    };
+
+    const slackConnector = createSlackConnector({
+      botToken: "fake-xoxb",
+      signingSecret: env.SLACK_SIGNING_SECRET!,
+      approverAllowlist: ["U_OPERATOR_ALICE"],
+      defaultChannel: env.SLACK_CHANNEL_ID!,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, ts: "1735002222.000100" }), text: async () => "" }),
+    });
+    const linearConnector = createLinearConnector({
+      apiKey: "fake-lin-key",
+      webhookSecret: env.LINEAR_WEBHOOK_SECRET!,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init?.body ?? "{}") as { variables: { issueId: string; body: string } };
+        linearComments.push(body.variables);
+        return { ok: true, status: 200, json: async () => ({ data: { commentCreate: { success: true, comment: { id: "c-10" } } } }), text: async () => "" };
+      },
+    });
+    const githubConnector = createGitHubConnector({
+      token: "fake-readonly-pat",
+      ownerRepo: "example-org/sandbox-exhibit",
+      fetchImpl: async (url, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.includes("/pulls?")) {
+          return { ok: true, status: 200, json: async () => [], text: async () => "" };
+        }
+        return { ok: false, status: 403, json: async () => ({ message: "Resource not accessible by personal access token" }), text: async () => "Resource not accessible" };
+      },
+    });
+
+    const liveEngine = new SyntheticWorkbenchEngine({
+      env,
+      slackConnector,
+      linearConnector,
+      githubConnector,
+    });
+    const live = createWorkbenchServer({ engine: liveEngine });
+    await new Promise<void>((resolve) => {
+      live.server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const liveBase = `http://127.0.0.1:${(live.server.address() as AddressInfo).port}`;
+
+    try {
+      const readyLinear = JSON.stringify({
+        type: "Issue",
+        action: "update",
+        url: "https://linear.app/example-org/issue/SAN-200",
+        data: { id: "uuid-san-200", identifier: "SAN-200", title: "Trigger failing live GH PR", labels: [{ name: "factory-ready" }] },
+      });
+      const readyRes = await fetch(`${liveBase}/api/webhooks/linear`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "linear-signature": computeHmacSha256Hex(env.LINEAR_WEBHOOK_SECRET!, readyLinear),
+        },
+        body: readyLinear,
+      });
+      const readyData = (await readyRes.json()) as { run?: { runId: string; scopeRevision?: string; action?: string } };
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const opSlackBody = `payload=${encodeURIComponent(
+        JSON.stringify({
+          type: "block_actions",
+          user: { id: "U_OPERATOR_ALICE", username: "alice" },
+          channel: { id: "C_SANDBOX_APPROVALS" },
+          message: { ts: "1735002222.000100" },
+          response_url: "https://hooks.slack.com/actions/T/B/op10",
+          actions: [
+            {
+              action_id: "approve_action",
+              value: JSON.stringify({
+                runId: readyData.run!.runId,
+                action: readyData.run!.action ?? "deploy_prod",
+                scopeRevision: readyData.run!.scopeRevision ?? "",
+                decision: "approved",
+              }),
+            },
+          ],
+        }),
+      )}`;
+      await fetch(`${liveBase}/api/slack/actions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": String(nowEpoch),
+          "x-slack-signature": computeSlackSignature(env.SLACK_SIGNING_SECRET!, nowEpoch, opSlackBody),
+        },
+        body: opSlackBody,
+      });
+
+      let finalSnap: WorkbenchSnapshot | undefined;
+      let finalRun: WorkbenchSnapshot["runs"][number] | undefined;
+      for (let i = 0; i < 30; i += 1) {
+        finalSnap = (await (await fetch(`${liveBase}/api/state`)).json()) as WorkbenchSnapshot;
+        finalRun = finalSnap.runs.find((r) => r.runId === readyData.run!.runId);
+        if (finalRun?.status === "failed") break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(finalRun?.status, "failed");
+      assert.equal(finalRun?.draftPrUrl, undefined, "Must never fabricate a synthetic PR URL on live GitHub failure");
+      assert.equal(linearComments.length, 1, "Must NOT post Draft PR linkback comment to Linear when GitHub failed");
+      assert.ok(finalSnap?.slackMessages.some((m) => m.channel === "ops-alerts" && m.text.includes("github error")));
+      assert.equal(finalSnap?.emails.some((e) => e.category === "pr" && e.runId === readyData.run!.runId), false);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        live.server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });
