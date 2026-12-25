@@ -263,3 +263,4 @@ export * from "./multiplayer-rooms.js";
 export * from "./encrypted-at-rest.js";
 export * from "./step-up-auth.js";
 export * from "./patch-bus.js";
+export * from "./site-descriptor.js";

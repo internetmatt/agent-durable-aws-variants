@@ -1,3 +1,4 @@
+import { validateSafeEndpointUrl } from "@agent-durable/contracts";
 import type { ToolHandler, ToolSpec } from "@agent-durable/variant-01-strands-harness";
 import type { GatewayFetch } from "./gateway-adapters.js";
 import type {
@@ -10,6 +11,8 @@ import type {
 export interface AgentCoreGatewayToolsOptions {
   /** AgentCore Gateway MCP HTTP endpoint URL. */
   gatewayUrl: string;
+  /** Require `https:` for the gateway endpoint. */
+  requireHttps?: boolean;
   /** Optional static bearer token (e.g. from Cognito / IAM token exchange). */
   authToken?: string;
   /** Optional async header provider (e.g. SigV4 signer or token refresher). */
@@ -76,7 +79,14 @@ export function createAgentCoreGatewayTools(options: AgentCoreGatewayToolsOption
   listTools(): Promise<AgentCoreGatewayToolBundle>;
   callTool(name: string, args: unknown): Promise<unknown>;
 } {
-  const gatewayUrl = options.gatewayUrl.trim();
+  const urlCheck = validateSafeEndpointUrl(options.gatewayUrl, {
+    requireHttps: options.requireHttps,
+    trimTrailingSlashes: false,
+  });
+  if (!urlCheck.ok) {
+    throw new Error(`Invalid AgentCore Gateway URL (${urlCheck.reason})`);
+  }
+  const gatewayUrl = urlCheck.normalized;
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
   let nextRpcId = 1;
 
@@ -183,6 +193,8 @@ export interface AgentCoreCodeInterpreterOptions {
   }) => Promise<AgentCoreCodeInterpreterResponse>;
   /** Optional HTTP endpoint alternative when calling an AgentCore proxy or local runner. */
   endpointUrl?: string;
+  /** Require `https:` when using `endpointUrl`. */
+  requireHttps?: boolean;
   /** Optional async auth header factory (e.g. SigV4 / bearer token). */
   getAuthHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
   /** Optional static session identifier reused across executions. */
@@ -208,6 +220,17 @@ export function createAgentCoreCodeInterpreterSandbox(
       "createAgentCoreCodeInterpreterSandbox requires either invokeCodeInterpreter or endpointUrl",
     );
   }
+  let validatedEndpointUrl: string | undefined;
+  if (options.endpointUrl) {
+    const endpointCheck = validateSafeEndpointUrl(options.endpointUrl, {
+      requireHttps: options.requireHttps,
+      trimTrailingSlashes: false,
+    });
+    if (!endpointCheck.ok) {
+      throw new Error(`Invalid AgentCore Code Interpreter URL (${endpointCheck.reason})`);
+    }
+    validatedEndpointUrl = endpointCheck.normalized;
+  }
   const language = options.language ?? "javascript";
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
 
@@ -225,7 +248,7 @@ export function createAgentCoreCodeInterpreterSandbox(
         });
       } else {
         const authHeaders = options.getAuthHeaders ? await options.getAuthHeaders() : {};
-        const res = await fetchImpl(options.endpointUrl!, {
+        const res = await fetchImpl(validatedEndpointUrl!, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
