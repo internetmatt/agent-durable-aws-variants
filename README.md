@@ -9,6 +9,7 @@ Provider-agnostic contracts and runnable **AWS durable agent execution variants*
 - **Use Strands Harness SDK (`variants/01-strands-harness-sdk`)** when you want explicit, modular **Hooks** (observe) and **Interventions** (gate/pause/steer) around a model-agnostic loop with MCP tool support.
 - **Use Strands Evals (`variants/05-strands-evals-optimizer`)** when you want deterministic + LLM-as-judge evaluators, ordered **TrajectoryEvaluator** scoring, multi-turn simulation, and automated **Harness Optimization** under token/cost budgets.
 - **Use Temporal on Bedrock AgentCore (`variants/06-temporal-agentcore-preview`)** when you specifically want Temporal workflow/activity semantics hosted on AgentCore Runtime *(note: Temporal documents AgentCore Runtime support as pre-release)*.
+- **Use Pi ↔ AWS Translation Bridge (`variants/10-pi-agent-durable-bridge`)** when you want zero-dependency structural adapters bridging `@earendil-works/pi-agent-core`, `pi-durable`, and `pi-codemode` directly onto `@agent-durable/contracts`, Strands, Lambda Durable Functions, and Bedrock AgentCore Code Interpreter.
 - **Use AWS Step Functions (ASL)** instead of Lambda Durable Functions only if you need a visual state machine, Distributed Map (up to 10,000 parallel child executions), or 200+ native non-Lambda AWS service integrations.
 
 ---
@@ -42,6 +43,7 @@ flowchart LR
     A_Temporal["06: Temporal on Bedrock AgentCore (pre-release)"]
     A_StrandsDur["07: Strands + Lambda Durable (Combined Loop + HITL + DDB)"]
     A_ProjectoSdk["08: Projecto as SDK (Pure Local or AWS Callback Bridge)"]
+    A_PiBridge["10: Pi Bridge (pi-agent-core, pi-durable, pi-codemode)"]
     A_EB["EventBridge Custom Bus + Scheduler"]
     A_Compute["Lambda Web Functions (HTTP/SSE) + MicroVMs (8h sandbox)"]
   end
@@ -51,6 +53,9 @@ flowchart LR
   C_Durable --> A_StrandsDur
   C_State --> A_StrandsDur
   C_Harness --> A_ProjectoSdk
+  C_Harness --> A_PiBridge
+  C_Durable --> A_PiBridge
+  C_State --> A_PiBridge
   L_HITL --> C_Durable --> A_LambdaDur
   L_Store --> C_State --> A_DDB
   L_DAG --> C_Events --> A_EB
