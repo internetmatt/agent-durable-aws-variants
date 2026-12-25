@@ -195,6 +195,19 @@ export type SanitizeNavigationResult =
   | { ok: true; sanitized: string }
   | { ok: false; reason: string };
 
+function hasUrlSchemePrefix(input: string): boolean {
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === "/" || ch === "?" || ch === "#" || ch === "\\") {
+      return false;
+    }
+    if (ch === ":") {
+      return i > 0;
+    }
+  }
+  return false;
+}
+
 /**
  * Fail-closed navigation path/query/hash sanitizer for `site.descriptor.v1`.
  */
@@ -206,15 +219,7 @@ export function sanitizeSiteNavigationPath(
   if (!input) {
     return { ok: true, sanitized: "/" };
   }
-  const lower = input.toLowerCase();
-  if (
-    input.startsWith("//") ||
-    lower.startsWith("http://") ||
-    lower.startsWith("https://") ||
-    lower.startsWith("javascript:") ||
-    lower.startsWith("data:") ||
-    lower.startsWith("file:")
-  ) {
+  if (input.startsWith("//") || input.startsWith("\\") || hasUrlSchemePrefix(input)) {
     return { ok: false, reason: "absolute_or_protocol_relative_redirect_forbidden" };
   }
   if (hasEncodedSeparator(input)) {
