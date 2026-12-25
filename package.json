@@ -10,7 +10,11 @@
     "build": "pnpm -r run build",
     "cdk:synth": "pnpm --filter @agent-durable/cdk run synth",
     "cdk:test": "pnpm --filter @agent-durable/cdk run test",
-    "test:python": "python3 -m unittest discover -s variants/03-strands-dynamodb-storage/tests -v && python3 -m unittest discover -s variants/04-langgraph-dynamodb-saver/tests -v && python3 -m unittest discover -s variants/05-strands-evals-optimizer/tests -v && python3 -m unittest discover -s variants/06-temporal-agentcore-preview/tests -v"
+    "test:python": "python3 -m unittest discover -s variants/03-strands-dynamodb-storage/tests -v && python3 -m unittest discover -s variants/04-langgraph-dynamodb-saver/tests -v && python3 -m unittest discover -s variants/05-strands-evals-optimizer/tests -v && python3 -m unittest discover -s variants/06-temporal-agentcore-preview/tests -v",
+    "hygiene:check": "node scripts/check-public-hygiene.mjs",
+    "hygiene:staged": "node scripts/check-public-hygiene.mjs --staged",
+    "hygiene:test": "node --test scripts/check-public-hygiene.test.mjs",
+    "hygiene:install-hooks": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
     "tsx": "^4.19.3",
