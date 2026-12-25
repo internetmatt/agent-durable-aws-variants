@@ -172,5 +172,13 @@ describe("Variant 01: Gemini (Google AI Studio), Claude (Anthropic), and OpenAI-
 
     assert.equal(seen[2]?.url, "http://127.0.0.1:8000/v1/chat/completions");
     assert.equal(seen[2]?.headers.traceparent, undefined);
+
+    const manySlashes = createOpenAICompatModelAdapter({
+      baseUrl: `http://127.0.0.1:8000${"/".repeat(2000)}`,
+      model: "default",
+      fetchImpl,
+    });
+    await manySlashes([{ role: "user", content: "hi" }], ctx);
+    assert.equal(seen[3]?.url, "http://127.0.0.1:8000/v1/chat/completions");
   });
 });

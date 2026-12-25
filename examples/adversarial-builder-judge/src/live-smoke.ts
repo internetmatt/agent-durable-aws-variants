@@ -3,11 +3,31 @@ import { pathToFileURL } from "node:url";
 import { LocalDurableReplayRunner } from "@agent-durable/variant-02-lambda-durable-loop";
 import { createDurableAdversarialLoop } from "./index.js";
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function normalizeChatCompletionsUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  const trimmed = stripTrailingSlashes(baseUrl.trim());
   if (trimmed.endsWith("/chat/completions")) return trimmed;
   if (trimmed.endsWith("/v1")) return `${trimmed}/chat/completions`;
   return `${trimmed}/v1/chat/completions`;
+}
+
+export function assertAdversarialSmokePassed(result: {
+  status: string;
+  rounds: readonly unknown[];
+  receipt: { accepted: boolean };
+}): void {
+  if (result.status !== "passed" || result.receipt.accepted !== true) {
+    throw new Error(
+      `Adversarial smoke failed: status=${result.status}, accepted=${String(result.receipt.accepted)}, rounds=${result.rounds.length}`,
+    );
+  }
 }
 
 function formatW3cTraceparent(traceId: string, spanSeed: string): string {
@@ -126,6 +146,7 @@ async function main(): Promise<void> {
       2,
     ),
   );
+  assertAdversarialSmokePassed(result);
 }
 
 const isDirectExecution =
