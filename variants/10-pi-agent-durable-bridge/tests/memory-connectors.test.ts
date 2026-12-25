@@ -188,8 +188,8 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
     assert.equal(forged.accepted, false);
     assert.equal(forged.reason, "invalid_signature");
 
-    // Non-allowlisted Pixel Exhibit member rejected
-    const memberPayload = { ...actionPayload, actorId: "U_PIXELEXHIBIT_MEMBER" };
+    // Non-allowlisted sandbox member rejected
+    const memberPayload = { ...actionPayload, actorId: "U_SANDBOX_MEMBER" };
     const memberBody = JSON.stringify(memberPayload);
     const memberSig = computeSlackSignature("slack-sec", 1_700_000_010, memberBody);
     const memberRes = await slack.verifyAndHandleInteractiveAction({
@@ -274,9 +274,9 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
               data: {
                 issue: {
                   id: "uuid-1",
-                  identifier: "PIX-42",
+                  identifier: "SAN-42",
                   title: "Snow toggle",
-                  url: "https://linear.app/pix/issue/PIX-42",
+                  url: "https://linear.app/example-org/issue/SAN-42",
                   labels: { nodes: [{ name: "factory-ready" }] },
                 },
               },
@@ -294,13 +294,13 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
       },
     });
 
-    const issue = await linear.getIssue("PIX-42");
-    assert.equal(issue?.identifier, "PIX-42");
+    const issue = await linear.getIssue("SAN-42");
+    assert.equal(issue?.identifier, "SAN-42");
     assert.deepEqual(issue?.labels, ["factory-ready"]);
 
     const rawWebhook = JSON.stringify({
-      issueId: "PIX-42",
-      issueUrl: "https://linear.app/pix/issue/PIX-42",
+      issueId: "SAN-42",
+      issueUrl: "https://linear.app/example-org/issue/SAN-42",
       title: "Snow toggle",
       labels: ["factory-ready"],
     });
@@ -313,7 +313,7 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
         traceId: "trace-lin-1",
         status: "awaiting_approval",
         source,
-        slackApprovalUrl: "https://slack.local/run-lin-1",
+        slackApprovalUrl: "https://slack.example.test/run-lin-1",
       }),
     });
     assert.equal(first.accepted, true);
@@ -328,7 +328,7 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
         traceId: "trace-lin-2",
         status: "awaiting_approval",
         source,
-        slackApprovalUrl: "https://slack.local/run-lin-2",
+        slackApprovalUrl: "https://slack.example.test/run-lin-2",
       }),
     });
     assert.equal(dup.duplicate, true);
@@ -344,7 +344,7 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
     const requests: Array<{ method: string; url: string; body?: string }> = [];
     const github = createGitHubConnector({
       token: "fake-github-pat",
-      ownerRepo: "internetmatt/pixelexhibit",
+      ownerRepo: "example-org/sandbox-exhibit",
       fetchImpl: async (url, init) => {
         const method = init?.method ?? "GET";
         requests.push({ method, url, body: init?.body });
@@ -405,7 +405,7 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
     const blockKitRaw = `payload=${encodeURIComponent(
       JSON.stringify({
         type: "block_actions",
-        user: { id: "U_PIX_MEMBER", username: "pix-member" },
+        user: { id: "U_SANDBOX_MEMBER", username: "sandbox-member" },
         channel: { id: "C_APPROVALS" },
         message: { ts: "1735000000.000200" },
         response_url: "https://hooks.slack.com/actions/T1/B1/sig1",
@@ -423,7 +423,7 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
       }),
     )}`;
     const envelope = parseSlackInteractiveEnvelope(blockKitRaw);
-    assert.equal(envelope.payload.actorId, "U_PIX_MEMBER");
+    assert.equal(envelope.payload.actorId, "U_SANDBOX_MEMBER");
     assert.equal(envelope.payload.runId, "run-7");
     assert.equal(envelope.responseUrl, "https://hooks.slack.com/actions/T1/B1/sig1");
     assert.equal(envelope.channelId, "C_APPROVALS");

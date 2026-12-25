@@ -277,7 +277,7 @@
           <li>Commit <code>studies/christmas-tree/index.html</code> on <code>example-org/sandbox-exhibit</code>.</li>
           <li>Protect <code>main</code> &amp; create fine-grained draft-only PAT.</li>
           <li>Connect Slack App → <code>/api/slack/actions</code> and Linear → <code>/api/webhooks/linear</code>.</li>
-          <li>Run 2-user test: Pixel Exhibit member vs. Operator.</li>
+          <li>Run 2-user test: Sandbox member vs. Operator.</li>
         </ul>
       </div>
       <div class="phase p3">
@@ -337,19 +337,19 @@ const ITEMS = [
   { area: "Workbench", title: "Synthetic Multi-Surface Workbench", status: "shipped", path: "examples/synthetic-surfaces-workbench/", desc: "Live SSE SPA for Slack, Discord, Projecto Web, Mobile, Voice->Slack handoff, Notifications, Email, and real webhook routes." },
   { area: "Docs", title: "ADR 0001 & Multi-Surface Factory Spec", status: "shipped", path: "docs/adr/0001-*.md · docs/specs/2026-12-23-*.md", desc: "Captures Voice-to-Slack handoff, 6-seam Pi<->AWS bridge, zero-merge invariant, and 2-user matrix." },
   { area: "Contracts", title: "Step-Up Auth, Patch-Bus & At-Rest Encryption", status: "inflight", path: "packages/contracts/src/{step-up-auth,patch-bus,encrypted-at-rest}.ts", desc: "Concurrent uncommitted security modules: 4-tier RBAC, monotonic trust lattice cables, AES-256-GCM CheckpointStore wrapper." },
-  { area: "Sandbox Repo", title: "3D ASCII Christmas Tree Study (pixelexhibit)", status: "inflight", path: "studies/christmas-tree/", desc: "Uncommitted interactive study on example-org/sandbox-exhibit ready to become the live GitHub Draft-PR test target." },
-  { area: "Projecto", title: "Christmas Tree Pixel Scene Branch", status: "inflight", path: "feat/christmas-tree-pixel-scene", desc: "Projecto native Git PR adding libs/pixel-scenes/src/christmasTree.ts to pixels/billboard." },
-  { area: "Projecto", title: "Limited Identities (agent-reader & channel-bridge)", status: "inflight", path: "feat/limited-identities", desc: "Non-operator service roles separating Pixel Exhibit member/chat users from runtime operators." },
+  { area: "Sandbox Repo", title: "3D ASCII Christmas Tree Study (sandbox-exhibit)", status: "inflight", path: "studies/christmas-tree/", desc: "Uncommitted interactive study on example-org/sandbox-exhibit ready to become the live GitHub Draft-PR test target." },
+  { area: "Sandbox Repo", title: "Companion Scene Variant", status: "inflight", path: "studies/christmas-tree/", desc: "Companion visual study fixture synchronized with example-org/sandbox-exhibit." },
+  { area: "Identity", title: "Limited Identities (agent-reader & channel-bridge)", status: "inflight", path: "packages/contracts/src/step-up-auth.ts", desc: "Non-operator service roles separating sandbox member/chat users from runtime operators." },
   { area: "Rollout", title: "Wire Live Slack App, Linear Webhook & GitHub PAT", status: "next", path: "POST /api/slack/actions · POST /api/webhooks/linear", desc: "Point real Slack/Linear webhooks at the workbench/tunnel and verify the 2-user test on example-org/sandbox-exhibit." },
   { area: "AWS Deploy", title: "Deploy CDK Stack & Swap AgentCore Backends", status: "planned", path: "infra/cdk/", desc: "Stand up Lambda Durable Functions, DynamoDB/S3 offload, AgentCore Memory, Gateway MCP, and Code Interpreter." },
   { area: "Hardening", title: "Passkey/SSH Step-Up & Keyring Rotation", status: "planned", path: "packages/contracts/src/step-up-auth.ts", desc: "Upgrade Tier 3 operator_verified approvals to signed WebAuthn/SSH challenges and rotate AES-256-GCM keys." }
 ];
 
 const STEPS = [
-  { num: "Step 1", title: "Linear Intake", body: "<strong>Pixel Exhibit Member (non-operator)</strong> creates a Linear issue <em>\"Add snow toggle to 3D ASCII Christmas Tree\"</em> and adds label <code>factory-ready</code>. Signed webhook hits <code>POST /api/webhooks/linear</code>; <code>LinearIntakeCoordinator</code> verifies HMAC, deduplicates, and posts a linkback comment." },
+  { num: "Step 1", title: "Linear Intake", body: "<strong>Sandbox Member (non-operator)</strong> creates a Linear issue <em>\"Add snow toggle to 3D ASCII Christmas Tree\"</em> and adds label <code>factory-ready</code>. Signed webhook hits <code>POST /api/webhooks/linear</code>; <code>LinearIntakeCoordinator</code> verifies HMAC, deduplicates, and posts a linkback comment." },
   { num: "Step 2", title: "Durable Suspend", body: "<code>PiDurableReplayRunner</code> commits <code>model-iter-1</code> write-ahead, hits <code>GuardedToolApprovalIntervention</code>, calls <code>waitForCallback()</code>, and fans out synchronized approval cards to <strong>Slack</strong>, <strong>Discord</strong>, <strong>Mobile</strong>, <strong>Email</strong>, <strong>Notifications</strong>, and <strong>Voice</strong>." },
   { num: "Step 3", title: "Voice Blocked + Handoff", body: "Operator says <em>\"approve deploy to prod\"</em> hands-free. <code>assertVoiceMutationBlocked(\"spoken_untrusted\")</code> blocks mutation per <strong>ADR 0001</strong> and automatically pushes a <strong>Voice → Slack / Mobile handoff card</strong> pointing to the suspended <code>runId</code>." },
-  { num: "Step 4", title: "Member Denied", body: "The <strong>Pixel Exhibit non-operator user</strong> (or a forged HMAC request) attempts to click Approve in Slack. <code>SlackApprovalGateway</code> rejects it (<code>approver_not_allowed</code> / <code>invalid_signature</code>), logs a security alert in <code>#ops-alerts</code>, and leaves the durable run suspended." },
+  { num: "Step 4", title: "Member Denied", body: "The <strong>Sandbox non-operator user</strong> (or a forged HMAC request) attempts to click Approve in Slack. <code>SlackApprovalGateway</code> rejects it (<code>approver_not_allowed</code> / <code>invalid_signature</code>), logs a security alert in <code>#ops-alerts</code>, and leaves the durable run suspended." },
   { num: "Step 5", title: "Operator Signs & Replays", body: "<strong>Operator (ops-lead)</strong> taps Approve in Slack desktop or mobile push. Slack sends a signed callback verified by HMAC + allowlist + <code>scopeRevision</code>. <code>PiDurableReplayRunner</code> replays <code>model-iter-1</code> at <strong>$0</strong> and runs Step 2." },
   { num: "Step 6", title: "Draft PR & Human Merge", body: "<code>createGitHubConnector</code> opens a <strong>draft-only PR</strong> on <code>example-org/sandbox-exhibit</code> (branch <code>iggy/&lt;traceId&gt;</code>; zero merge methods exist), posts a Linear linkback comment, and sends a Draft PR email. Only the human operator marks Ready &amp; merges." }
 ];

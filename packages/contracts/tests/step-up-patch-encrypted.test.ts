@@ -129,7 +129,7 @@ describe("4-tier RBAC, voice authority firewall, and PatchBus taint lattice", ()
     const voiceStatus = evaluateActionPolicy({
       rules: RULES,
       action: "status.read",
-      actor: { actorId: "matt", roles: ["owner"], authority: "spoken_untrusted" },
+      actor: { actorId: "ops-owner", roles: ["owner"], authority: "spoken_untrusted" },
       args: {},
     });
     assert.equal(voiceStatus.decision, "allow");
@@ -137,7 +137,7 @@ describe("4-tier RBAC, voice authority firewall, and PatchBus taint lattice", ()
     const voiceStage = evaluateActionPolicy({
       rules: RULES,
       action: "release.stage",
-      actor: { actorId: "matt", roles: ["owner"], authority: "spoken_untrusted" },
+      actor: { actorId: "ops-owner", roles: ["owner"], authority: "spoken_untrusted" },
       args: { releaseId: "r1" },
     });
     assert.equal(voiceStage.decision, "require_step_up");
@@ -145,7 +145,7 @@ describe("4-tier RBAC, voice authority firewall, and PatchBus taint lattice", ()
     const unmapped = evaluateActionPolicy({
       rules: RULES,
       action: "unknown.danger",
-      actor: { actorId: "matt", roles: ["owner"], authority: "operator_verified" },
+      actor: { actorId: "ops-owner", roles: ["owner"], authority: "operator_verified" },
       args: {},
     });
     assert.equal(unmapped.decision, "deny");
@@ -179,7 +179,7 @@ describe("4-tier RBAC, voice authority firewall, and PatchBus taint lattice", ()
       sourcePort: "transcript",
       payload: { text: "stage prod" },
       authority: "spoken_untrusted",
-      actorId: "matt",
+      actorId: "ops-owner",
       roles: ["owner"],
       traceId: "tr-1",
       policyRules: RULES,
@@ -204,7 +204,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
     const coordinator = new AgentBlindStepUpCoordinator({
       allowedSshSigners: [
         {
-          actorId: "builder-matt",
+          actorId: "builder-alice",
           keyId: "k-builder",
           publicKeyPem: builderSsh.publicKey.export({ type: "spki", format: "pem" }).toString(),
           roles: ["owner"],
@@ -228,7 +228,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       action: "prod.deploy",
       scopeRevision: "rev-abc123",
       requiredMode: "dual_party",
-      requestedByActorId: "builder-matt",
+      requestedByActorId: "builder-alice",
       ttlSeconds: 60,
     });
 
@@ -263,7 +263,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       ch,
       builderSsh.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
       "k-builder",
-      "builder-matt",
+      "builder-alice",
     );
     const selfRes = await coordinator.resolveChallenge({
       challengeId: ch.challengeId,
@@ -333,7 +333,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       action: "hook.pre_push",
       scopeRevision: "rev-exp",
       requiredMode: "ssh_key",
-      requestedByActorId: "builder-matt",
+      requestedByActorId: "builder-alice",
       ttlSeconds: 10,
     });
     now += 15;
@@ -344,7 +344,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
         expCh,
         builderSsh.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
         "k-builder",
-        "builder-matt",
+        "builder-alice",
       ),
     });
     assert.equal(expRes.status, "expired");
@@ -354,11 +354,11 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
     const passkeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
     const registry: WebAuthnRegisteredPasskey[] = [
       {
-        credentialId: "cred-matt-1",
-        actorId: "matt",
+        credentialId: "cred-owner-1",
+        actorId: "ops-owner",
         publicKeyPem: passkeyPair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-        rpId: "projector.local",
-        allowedOrigins: ["https://projector.local"],
+        rpId: "console.example.test",
+        allowedOrigins: ["https://console.example.test"],
         roles: ["owner"],
         signCount: 5,
       },
@@ -375,7 +375,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       action: "hook.pre_merge",
       scopeRevision: "rev-merge-1",
       requiredMode: "passkey",
-      requestedByActorId: "matt",
+      requestedByActorId: "ops-owner",
       ttlSeconds: 60,
     });
 
@@ -387,10 +387,10 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       expectedScopeRevision: "rev-merge-1",
       proof: signStepUpWebAuthnAssertion({
         challenge: ch,
-        credentialId: "cred-matt-1",
+        credentialId: "cred-owner-1",
         privateKeyPem: privPem,
-        rpId: "projector.local",
-        origin: "https://projector.local",
+        rpId: "console.example.test",
+        origin: "https://console.example.test",
         signCount: 6,
         flags: 0x01,
       }),
@@ -404,9 +404,9 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       expectedScopeRevision: "rev-merge-1",
       proof: signStepUpWebAuthnAssertion({
         challenge: ch,
-        credentialId: "cred-matt-1",
+        credentialId: "cred-owner-1",
         privateKeyPem: privPem,
-        rpId: "projector.local",
+        rpId: "console.example.test",
         origin: "https://evil.example",
         signCount: 6,
       }),
@@ -420,10 +420,10 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       expectedScopeRevision: "rev-merge-1",
       proof: signStepUpWebAuthnAssertion({
         challenge: ch,
-        credentialId: "cred-matt-1",
+        credentialId: "cred-owner-1",
         privateKeyPem: privPem,
-        rpId: "projector.local",
-        origin: "https://projector.local",
+        rpId: "console.example.test",
+        origin: "https://console.example.test",
         signCount: 5,
       }),
     });
@@ -436,10 +436,10 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
       expectedScopeRevision: "rev-merge-1",
       proof: signStepUpWebAuthnAssertion({
         challenge: ch,
-        credentialId: "cred-matt-1",
+        credentialId: "cred-owner-1",
         privateKeyPem: privPem,
-        rpId: "projector.local",
-        origin: "https://projector.local",
+        rpId: "console.example.test",
+        origin: "https://console.example.test",
         signCount: 6,
       }),
     });
@@ -450,7 +450,7 @@ describe("SSH key & WebAuthn Passkey agent-blind step-up coordinator", () => {
     // HarnessIntervention emits require_approval for Tier-3.
     const intervention = createStepUpHarnessIntervention({
       rules: RULES,
-      resolveActor: () => ({ actorId: "matt", roles: ["owner"], authority: "spoken_untrusted" }),
+      resolveActor: () => ({ actorId: "ops-owner", roles: ["owner"], authority: "spoken_untrusted" }),
       coordinator,
     });
     const decision = await intervention.evaluateTool!(

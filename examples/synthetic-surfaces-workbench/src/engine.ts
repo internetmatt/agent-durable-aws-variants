@@ -339,7 +339,7 @@ export class SyntheticWorkbenchEngine {
     this.slackChannelId = env.SLACK_CHANNEL_ID?.trim() || "";
     this.slackAlertChannelId = env.SLACK_ALERT_CHANNEL_ID?.trim() || this.slackChannelId;
     this.targetRepo = {
-      ownerRepo: env.GITHUB_OWNER_REPO?.trim() || "internetmatt/pixelexhibit",
+      ownerRepo: env.GITHUB_OWNER_REPO?.trim() || "example-org/sandbox-exhibit",
       baseBranch: env.GITHUB_BASE_BRANCH?.trim() || "main",
       filePath: env.GITHUB_TARGET_FILE?.trim() || "studies/christmas-tree/index.html",
     };
@@ -454,7 +454,7 @@ export class SyntheticWorkbenchEngine {
     this.emails.push({
       id: this.nextId("eml"),
       to: "operator@example.test",
-      from: "digest@projecto.local",
+      from: "digest@factory.example.test",
       subject: "Daily 08:30 Merge Digest — 0 blocked, 1 synthetic sandbox active",
       category: "digest",
       preview: "High-risk PRs wait for your explicit approval in Slack, Email, or CLI.",
@@ -876,7 +876,7 @@ export class SyntheticWorkbenchEngine {
       this.emails.unshift({
         id: this.nextId("eml"),
         to: "operator@example.test",
-        from: "approvals@projecto.local",
+        from: "approvals@factory.example.test",
         subject: `[Approval Required] ${runId} — ${gatewayRecord.action}`,
         category: "approval",
         preview: prompt.slice(0, 90),
@@ -1118,7 +1118,7 @@ export class SyntheticWorkbenchEngine {
       this.emails.unshift({
         id: this.nextId("eml"),
         to: "operator@example.test",
-        from: "factory@projecto.local",
+        from: "factory@factory.example.test",
         subject: `[Draft PR Opened] ${run.runId} ready for review`,
         category: "pr",
         preview: `${run.draftPrUrl} — zero-merge invariant enforced`,
@@ -1322,7 +1322,7 @@ export class SyntheticWorkbenchEngine {
             externalId: issueId,
             url: event.issueUrl,
           },
-          slackApprovalUrl: `https://slack.local/archives/approvals/${createdRun.runId}`,
+          slackApprovalUrl: `https://slack.example.test/archives/approvals/${createdRun.runId}`,
         };
       },
       postLinearComment: (id, body) => {
@@ -1586,7 +1586,7 @@ export class SyntheticWorkbenchEngine {
           traceId: createdRun.traceId,
           status: "awaiting_approval",
           source: { kind: "linear", externalId: issueId, url: issueUrl },
-          slackApprovalUrl: `https://slack.local/archives/approvals/${createdRun.runId}`,
+          slackApprovalUrl: `https://slack.example.test/archives/approvals/${createdRun.runId}`,
         };
       },
       postLinearComment: async (id, body) => {
@@ -1643,7 +1643,7 @@ export class SyntheticWorkbenchEngine {
         this.emails.unshift({
           id: this.nextId("eml"),
           to: "operator@example.test",
-          from: "alerts@projecto.local",
+          from: "alerts@factory.example.test",
           subject: `[Expired] Approval timeout on ${ev.runId}`,
           category: "timeout",
           preview: `Run ${ev.runId} expired without signed approval.`,

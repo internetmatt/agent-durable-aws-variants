@@ -55,7 +55,7 @@ Binds strictly to `127.0.0.1:4899` (isolated from other local runtime ports). Br
 
 Sandbox repos:
 - **GitHub target:** `example-org/sandbox-exhibit` (`studies/christmas-tree/index.html` — 3D ASCII Christmas Tree).
-- **Companion scene branch:** `feat/christmas-tree-pixel-scene` (`libs/pixel-scenes/src/christmasTree.ts`).
+- **Companion scene fixture:** Optional visual study module inside the sandbox repo.
 
 ## 4. Security Invariants
 

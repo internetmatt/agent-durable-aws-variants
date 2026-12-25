@@ -1,10 +1,10 @@
 display_information:
-  name: Pixel Exhibit Factory Bridge
-  description: ADR 0001 signed human approval gate for internetmatt/pixelexhibit (draft-only PRs)
+  name: Sandbox Factory Bridge
+  description: ADR 0001 signed human approval gate for example-org/sandbox-exhibit (draft-only PRs)
   background_color: "#0d1016"
 features:
   bot_user:
-    display_name: Iggy Factory Bot
+    display_name: Sandbox Factory Bot
     always_online: true
 oauth_config:
   scopes:

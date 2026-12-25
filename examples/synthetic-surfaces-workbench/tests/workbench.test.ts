@@ -241,8 +241,8 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
 
     try {
       const linBody = JSON.stringify({
-        issueId: "PIX-901",
-        issueUrl: "https://linear.app/pix/issue/PIX-901",
+        issueId: "SAN-901",
+        issueUrl: "https://linear.app/example-org/issue/SAN-901",
         title: "Add snow toggle to 3D ASCII Christmas Tree",
         labels: ["factory-ready"],
       });
@@ -314,18 +314,18 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
     }
   });
 
-  it("8. runs two-user Operator vs Pixel Exhibit non-operator verification on internetmatt/pixelexhibit (ADR 0001)", async () => {
+  it("8. runs two-user Operator vs Sandbox non-operator verification on example-org/sandbox-exhibit (ADR 0001)", async () => {
     const slackApiPosts: Array<Record<string, unknown>> = [];
     const linearComments: Array<{ issueId: string; body: string }> = [];
     const githubOps: string[] = [];
 
     const env: NodeJS.ProcessEnv = {
-      GITHUB_OWNER_REPO: "internetmatt/pixelexhibit",
+      GITHUB_OWNER_REPO: "example-org/sandbox-exhibit",
       GITHUB_BASE_BRANCH: "main",
       GITHUB_TARGET_FILE: "studies/christmas-tree/index.html",
-      SLACK_CHANNEL_ID: "C_PIX_APPROVALS",
+      SLACK_CHANNEL_ID: "C_SANDBOX_APPROVALS",
       SLACK_SIGNING_SECRET: "live-slack-secret-test",
-      SLACK_APPROVER_ALLOWLIST: "U_OPERATOR_MATT",
+      SLACK_APPROVER_ALLOWLIST: "U_OPERATOR_ALICE",
       LINEAR_WEBHOOK_SECRET: "live-linear-secret-test",
       LINEAR_TRIGGER_LABEL: "factory-ready",
     };
@@ -333,7 +333,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
     const slackConnector = createSlackConnector({
       botToken: "fake-xoxb",
       signingSecret: env.SLACK_SIGNING_SECRET!,
-      approverAllowlist: ["U_OPERATOR_MATT"],
+      approverAllowlist: ["U_OPERATOR_ALICE"],
       defaultChannel: env.SLACK_CHANNEL_ID!,
       fetchImpl: async (_url, init) => {
         slackApiPosts.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
@@ -363,7 +363,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
 
     const githubConnector = createGitHubConnector({
       token: "fake-draft-pat",
-      ownerRepo: "internetmatt/pixelexhibit",
+      ownerRepo: "example-org/sandbox-exhibit",
       fetchImpl: async (url, init) => {
         const method = init?.method ?? "GET";
         githubOps.push(`${method}:${url}`);
@@ -374,7 +374,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
           return { ok: false, status: 404, json: async () => ({}), text: async () => "Not Found" };
         }
         if (method === "GET" && url.endsWith("/git/ref/heads/main")) {
-          return { ok: true, status: 200, json: async () => ({ object: { sha: "sha-main-0feeb4a" } }), text: async () => "" };
+          return { ok: true, status: 200, json: async () => ({ object: { sha: "sha-main-1111111" } }), text: async () => "" };
         }
         if (method === "POST" && url.endsWith("/git/refs")) {
           return { ok: true, status: 201, json: async () => ({ ref: "refs/heads/iggy/branch" }), text: async () => "" };
@@ -399,7 +399,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
           return {
             ok: true,
             status: 201,
-            json: async () => ({ number: 42, html_url: "https://github.com/internetmatt/pixelexhibit/pull/42" }),
+            json: async () => ({ number: 42, html_url: "https://github.com/example-org/sandbox-exhibit/pull/42" }),
             text: async () => "",
           };
         }
@@ -427,7 +427,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
         targetRepo: { ownerRepo: string; filePath: string };
         connectors: { slack: { mode: string }; linear: { mode: string }; github: { mode: string; draftOnly: boolean } };
       };
-      assert.equal(health.targetRepo.ownerRepo, "internetmatt/pixelexhibit");
+      assert.equal(health.targetRepo.ownerRepo, "example-org/sandbox-exhibit");
       assert.equal(health.targetRepo.filePath, "studies/christmas-tree/index.html");
       assert.equal(health.connectors.slack.mode, "live");
       assert.equal(health.connectors.linear.mode, "live");
@@ -438,10 +438,10 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       const nonMatchingLinear = JSON.stringify({
         type: "Issue",
         action: "create",
-        url: "https://linear.app/pix/issue/PIX-100",
+        url: "https://linear.app/example-org/issue/SAN-100",
         data: {
-          id: "uuid-pix-100",
-          identifier: "PIX-100",
+          id: "uuid-san-100",
+          identifier: "SAN-100",
           title: "Christmas tree snow tweak",
           labels: [{ name: "triage" }],
         },
@@ -463,10 +463,10 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       const readyLinear = JSON.stringify({
         type: "Issue",
         action: "update",
-        url: "https://linear.app/pix/issue/PIX-100/christmas-tree-snow-tweak",
+        url: "https://linear.app/example-org/issue/SAN-100/christmas-tree-snow-tweak",
         data: {
-          id: "uuid-pix-100",
-          identifier: "PIX-100",
+          id: "uuid-san-100",
+          identifier: "SAN-100",
           title: "Add factory trace stamp to Christmas Tree study",
           labels: [{ name: "factory-ready" }],
         },
@@ -489,7 +489,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       assert.equal(readyData.created, true);
       assert.equal(readyData.run?.status, "awaiting_approval");
       assert.equal(linearComments.length, 1);
-      assert.equal(linearComments[0]?.issueId, "uuid-pix-100");
+      assert.equal(linearComments[0]?.issueId, "uuid-san-100");
       assert.ok(slackApiPosts.some((p) => Array.isArray(p.blocks)));
 
       // 3. Voice prepares / attempts mutation -> blocked fail-closed (ADR 0001), posts Slack handoff
@@ -503,7 +503,7 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       assert.equal(voiceData.blockedMutation, true);
       assert.equal(voiceData.outcome, "spoken_authority_blocked");
 
-      // 4. User 2 (Pixel Exhibit non-operator member) taps Approve in Slack -> ephemeral denial, run stays suspended!
+      // 4. User 2 (Sandbox non-operator member) taps Approve in Slack -> ephemeral denial, run stays suspended!
       const nowEpoch = Math.floor(Date.now() / 1000);
       const buttonValue = JSON.stringify({
         runId: readyData.run!.runId,
@@ -514,8 +514,8 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       const memberSlackBody = `payload=${encodeURIComponent(
         JSON.stringify({
           type: "block_actions",
-          user: { id: "U_PIXEL_MEMBER", username: "pixel-member" },
-          channel: { id: "C_PIX_APPROVALS" },
+          user: { id: "U_SANDBOX_MEMBER", username: "sandbox-member" },
+          channel: { id: "C_SANDBOX_APPROVALS" },
           message: { ts: "1735001111.000100" },
           response_url: "https://hooks.slack.com/actions/T/B/member",
           actions: [{ action_id: "approve_action", value: buttonValue }],
@@ -542,8 +542,8 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       const opSlackBody = `payload=${encodeURIComponent(
         JSON.stringify({
           type: "block_actions",
-          user: { id: "U_OPERATOR_MATT", username: "matt" },
-          channel: { id: "C_PIX_APPROVALS" },
+          user: { id: "U_OPERATOR_ALICE", username: "alice" },
+          channel: { id: "C_SANDBOX_APPROVALS" },
           message: { ts: "1735001111.000100" },
           response_url: "https://hooks.slack.com/actions/T/B/op",
           actions: [{ action_id: "approve_action", value: buttonValue }],
@@ -572,11 +572,11 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
         await new Promise((r) => setTimeout(r, 20));
       }
       assert.equal(finalRun?.status, "approved");
-      assert.equal(finalRun?.draftPrUrl, "https://github.com/internetmatt/pixelexhibit/pull/42");
+      assert.equal(finalRun?.draftPrUrl, "https://github.com/example-org/sandbox-exhibit/pull/42");
       assert.ok(finalRun!.replayedSteps >= 1);
       assert.equal(githubOps.some((op) => op.includes("/merge")), false, "Zero automated merge invariant");
       assert.equal(linearComments.length, 2, "Initial intake comment + Draft PR linkback comment");
-      assert.match(linearComments[1]!.body, /https:\/\/github\.com\/internetmatt\/pixelexhibit\/pull\/42/);
+      assert.match(linearComments[1]!.body, /https:\/\/github\.com\/example-org\/sandbox-exhibit\/pull\/42/);
       assert.ok(slackApiPosts.some((p) => String(p.text ?? "").includes("pull/42") && p.thread_ts === "1735001111.000100"));
     } finally {
       await new Promise<void>((resolve, reject) => {

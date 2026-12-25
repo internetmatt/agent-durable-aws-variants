@@ -32,10 +32,10 @@ describe("EncryptedPiDurableStorage + Agent-Blind Step-Up Turn", () => {
     const registry: WebAuthnRegisteredPasskey[] = [
       {
         credentialId: "cred-work-1",
-        actorId: "matt",
+        actorId: "ops-owner",
         publicKeyPem: passkeyPair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-        rpId: "work.local",
-        allowedOrigins: ["https://work.local"],
+        rpId: "work.example.test",
+        allowedOrigins: ["https://work.example.test"],
         roles: ["owner"],
         signCount: 1,
       },
@@ -72,7 +72,7 @@ describe("EncryptedPiDurableStorage + Agent-Blind Step-Up Turn", () => {
       turn: 3,
       action: "deploy.prod",
       args: { env: "prod", sha: "abc1234" },
-      actor: { actorId: "matt", roles: ["owner"] as const, authority: "spoken_untrusted" as const },
+      actor: { actorId: "ops-owner", roles: ["owner"] as const, authority: "spoken_untrusted" as const },
       rules,
       coordinator,
       patchBus: bus,
@@ -103,8 +103,8 @@ describe("EncryptedPiDurableStorage + Agent-Blind Step-Up Turn", () => {
       challenge: capturedChallenge!,
       credentialId: "cred-work-1",
       privateKeyPem: passkeyPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      rpId: "work.local",
-      origin: "https://work.local",
+      rpId: "work.example.test",
+      origin: "https://work.example.test",
       signCount: 2,
     });
     let privilegedRuns = 0;
@@ -129,7 +129,7 @@ describe("EncryptedPiDurableStorage + Agent-Blind Step-Up Turn", () => {
     assert.equal(resumed.status, "completed");
     if (resumed.status === "completed") {
       assert.equal(resumed.result.status, "approved");
-      assert.equal(resumed.result.receipt?.decidedBy, "matt");
+      assert.equal(resumed.result.receipt?.decidedBy, "ops-owner");
       assert.equal(resumed.result.receipt?.proofKind, "passkey");
       const serialized = JSON.stringify(resumed.result);
       assert.ok(!serialized.includes("PROD_API_SECRET_TOKEN_NEVER_LEAK"));

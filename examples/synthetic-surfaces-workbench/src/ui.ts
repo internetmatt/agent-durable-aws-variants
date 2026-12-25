@@ -182,7 +182,7 @@ export function renderWorkbenchHtml(): string {
 <header>
   <div class="brand">Synthetic Multi-Surface Workbench</div>
   <span id="lanePill" class="pill">lane: simulated</span>
-  <span id="targetPill" class="pill">target: internetmatt/pixelexhibit</span>
+  <span id="targetPill" class="pill">target: example-org/sandbox-exhibit</span>
   <span id="connPill" class="pill">connectors: synthetic</span>
   <span id="pendingPill" class="pill">0 pending</span>
   <div class="toolbar">
@@ -385,7 +385,7 @@ function renderSlack() {
   const d = STATE.data;
   const channels = ["approvals", "ops-alerts", "eng-factory"];
   const msgs = d.slackMessages.filter(m => m.channel === STATE.slackChannel);
-  const actorOptions = Array.from(new Set([...(d.approverAllowlist || ["ops-lead", "sec-reviewer"]), "pixelexhibit-member", "untrusted-guest"]));
+  const actorOptions = Array.from(new Set([...(d.approverAllowlist || ["ops-lead", "sec-reviewer"]), "sandbox-member", "untrusted-guest"]));
   if (!actorOptions.includes(STATE.actorId)) {
     STATE.actorId = actorOptions[0];
   }
