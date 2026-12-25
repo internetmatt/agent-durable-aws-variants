@@ -9,11 +9,14 @@ import {
 import {
   createAnthropicModelAdapter,
   createGeminiModelAdapter,
+  formatW3cTraceparent,
   type ModelAdapter,
   type ModelTurnOutput,
   type ProviderFetch,
   type ToolSpec,
 } from "@agent-durable/variant-01-strands-harness";
+
+export { formatW3cTraceparent };
 
 export interface GatewayFetchResponse {
   ok: boolean;
@@ -39,6 +42,7 @@ export interface LiteLLMModelAdapterOptions {
   tools?: ToolSpec[];
   tags?: string[];
   extraHeaders?: Record<string, string>;
+  propagateTraceparent?: boolean;
   temperature?: number;
   maxTokens?: number;
   visibility?: SiteVisibility;
@@ -54,6 +58,7 @@ export interface OpenRouterModelAdapterOptions {
   referer?: string;
   title?: string;
   extraHeaders?: Record<string, string>;
+  propagateTraceparent?: boolean;
   temperature?: number;
   maxTokens?: number;
   visibility?: SiteVisibility;
@@ -67,6 +72,7 @@ export interface ColabModelAdapterOptions {
   tools?: ToolSpec[];
   tags?: string[];
   extraHeaders?: Record<string, string>;
+  propagateTraceparent?: boolean;
   temperature?: number;
   maxTokens?: number;
   visibility?: SiteVisibility;
@@ -85,6 +91,7 @@ export interface ResolveModelAdapterOptions {
   provider?: CreditProviderName;
   tools?: ToolSpec[];
   tags?: string[];
+  propagateTraceparent?: boolean;
   temperature?: number;
   maxTokens?: number;
   visibility?: SiteVisibility;
@@ -181,6 +188,13 @@ export function createLiteLLMModelAdapter(options: LiteLLMModelAdapterOptions): 
     };
     if (options.apiKey) {
       headers.Authorization = `Bearer ${options.apiKey}`;
+    }
+    const hasTraceparent = Object.keys(headers).some((k) => k.toLowerCase() === "traceparent");
+    if (options.propagateTraceparent !== false && ctx.traceId && !hasTraceparent) {
+      headers.traceparent = formatW3cTraceparent(
+        ctx.traceId,
+        `${ctx.sessionId}:${ctx.turn}:${options.model}`,
+      );
     }
 
     const payload: Record<string, unknown> = {
@@ -289,6 +303,7 @@ export function createOpenRouterModelAdapter(options: OpenRouterModelAdapterOpti
     apiKey: options.apiKey,
     tools: options.tools,
     tags: options.tags,
+    propagateTraceparent: options.propagateTraceparent,
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     fetchImpl: options.fetchImpl,
@@ -311,6 +326,7 @@ export function createColabModelAdapter(options: ColabModelAdapterOptions): Mode
     apiKey: options.apiKey,
     tools: options.tools,
     tags: options.tags,
+    propagateTraceparent: options.propagateTraceparent,
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     fetchImpl: options.fetchImpl,
@@ -377,6 +393,7 @@ export function resolveModelAdapterFromEnv(
           apiKey: env.LITELLM_API_KEY,
           tools: options.tools,
           tags: options.tags,
+          propagateTraceparent: options.propagateTraceparent,
           temperature: options.temperature,
           maxTokens: options.maxTokens,
           fetchImpl: options.fetchImpl,
@@ -395,6 +412,7 @@ export function resolveModelAdapterFromEnv(
           model: modelName,
           tools: options.tools,
           tags: options.tags,
+          propagateTraceparent: options.propagateTraceparent,
           referer: env.OPENROUTER_REFERER,
           title: env.OPENROUTER_TITLE,
           temperature: options.temperature,
@@ -444,6 +462,7 @@ export function resolveModelAdapterFromEnv(
           apiKey: env.COLAB_API_KEY,
           tools: options.tools,
           tags: options.tags,
+          propagateTraceparent: options.propagateTraceparent,
           temperature: options.temperature,
           maxTokens: options.maxTokens,
           fetchImpl: options.fetchImpl,

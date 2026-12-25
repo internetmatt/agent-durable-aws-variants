@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LocalDurableReplayRunner } from "@agent-durable/variant-02-lambda-durable-loop";
 import { createDurableAdversarialLoop } from "../src/index.ts";
+import { assertAdversarialSmokePassed } from "../src/live-smoke.ts";
 
 describe("Example: Durable Adversarial Builder -> Judge Loop", () => {
   it("replays round 1 from checkpoint after a transient round 2 error", async () => {
@@ -51,5 +52,24 @@ describe("Example: Durable Adversarial Builder -> Judge Loop", () => {
     assert.equal(resumed.result.receipt.passedFirstTry, false);
     // Only round-2 builder + round-2 judge ran on replay (2 additional calls, not 4)
     assert.equal(calls.length, 5);
+  });
+
+  it("fails the smoke assertion when the judge rejects every round", () => {
+    assert.doesNotThrow(() =>
+      assertAdversarialSmokePassed({
+        status: "passed",
+        rounds: [{ round: 1 }],
+        receipt: { accepted: true },
+      }),
+    );
+    assert.throws(
+      () =>
+        assertAdversarialSmokePassed({
+          status: "max_rounds",
+          rounds: [{ round: 1 }, { round: 2 }],
+          receipt: { accepted: false },
+        }),
+      /Adversarial smoke failed: status=max_rounds, accepted=false, rounds=2/,
+    );
   });
 });

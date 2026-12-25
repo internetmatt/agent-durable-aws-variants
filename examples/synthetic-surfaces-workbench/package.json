@@ -6,7 +6,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "dev": "node --import tsx src/server.ts"
+    "dev": "node --import tsx src/server.ts",
+    "smoke": "node --import tsx src/live-smoke.ts"
   },
   "dependencies": {
     "@agent-durable/contracts": "workspace:*",

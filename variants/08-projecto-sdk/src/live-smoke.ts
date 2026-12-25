@@ -2,6 +2,7 @@ import {
   createAnthropicModelAdapter,
   createGeminiModelAdapter,
   createOpenAICompatModelAdapter,
+  formatW3cTraceparent,
   GuardedToolApprovalIntervention,
 } from "@agent-durable/variant-01-strands-harness";
 import { LocalDurableReplayRunner } from "@agent-durable/variant-02-lambda-durable-loop";
@@ -9,35 +10,47 @@ import { createStrandsDurableWorkflow } from "@agent-durable/variant-07-strands-
 import { ProjectoSdkClient, ProjectoSupplyChainHook } from "./index.js";
 
 /**
- * Zero-AWS-cost local smoke runner using your Google AI Studio (GEMINI_API_KEY),
- * Anthropic (ANTHROPIC_API_KEY), or OpenAI-compatible local gateway (OPENAI_BASE_URL),
- * optionally streaming OTel + supply-chain spans to a local Projecto server (PROJECTO_API_URL).
+ * Zero-AWS-cost local smoke runner using an OpenAI-compatible local gateway
+ * (OPENAI_BASE_URL / LITELLM_BASE_URL), Google AI Studio (GEMINI_API_KEY), or
+ * Anthropic (ANTHROPIC_API_KEY), optionally streaming OTel + supply-chain spans
+ * to a local Projecto server (PROJECTO_API_URL).
  *
  * Usage:
- *   GEMINI_API_KEY=... npx tsx variants/08-projecto-sdk/src/live-smoke.ts
- *   ANTHROPIC_API_KEY=... npx tsx variants/08-projecto-sdk/src/live-smoke.ts
+ *   OPENAI_BASE_URL=http://127.0.0.1:8000 pnpm --filter @agent-durable/variant-08-projecto-sdk smoke
+ *   GEMINI_API_KEY=... pnpm --filter @agent-durable/variant-08-projecto-sdk smoke
+ *   ANTHROPIC_API_KEY=... pnpm --filter @agent-durable/variant-08-projecto-sdk smoke
  */
 async function main(): Promise<void> {
-  const model = process.env.GEMINI_API_KEY
-    ? createGeminiModelAdapter({
-        apiKey: process.env.GEMINI_API_KEY,
-        model: process.env.GEMINI_MODEL ?? "gemini-2.5-flash",
-      })
-    : process.env.ANTHROPIC_API_KEY
-      ? createAnthropicModelAdapter({
-          apiKey: process.env.ANTHROPIC_API_KEY,
-          model: process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-20250514",
-        })
-      : process.env.OPENAI_BASE_URL
-        ? createOpenAICompatModelAdapter({
-            baseUrl: process.env.OPENAI_BASE_URL,
-            model: process.env.OPENAI_MODEL ?? "default",
-            apiKey: process.env.OPENAI_API_KEY,
-          })
+  const gatewayUrl = process.env.OPENAI_BASE_URL || process.env.LITELLM_BASE_URL;
+  const gatewayKey = process.env.OPENAI_API_KEY || process.env.LITELLM_API_KEY;
+  const gatewayModel = process.env.OPENAI_MODEL || process.env.LITELLM_MODEL || "default";
+
+  let modelName = "";
+  const model = gatewayUrl
+    ? ((modelName = gatewayModel),
+      createOpenAICompatModelAdapter({
+        baseUrl: gatewayUrl,
+        model: gatewayModel,
+        apiKey: gatewayKey,
+      }))
+    : process.env.GEMINI_API_KEY
+      ? ((modelName = process.env.GEMINI_MODEL ?? "gemini-2.5-flash"),
+        createGeminiModelAdapter({
+          apiKey: process.env.GEMINI_API_KEY,
+          model: modelName,
+        }))
+      : process.env.ANTHROPIC_API_KEY
+        ? ((modelName = process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-20250514"),
+          createAnthropicModelAdapter({
+            apiKey: process.env.ANTHROPIC_API_KEY,
+            model: modelName,
+          }))
         : null;
 
   if (!model) {
-    console.error("Set GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_BASE_URL to run live smoke.");
+    console.error(
+      "Set OPENAI_BASE_URL/LITELLM_BASE_URL, GEMINI_API_KEY, or ANTHROPIC_API_KEY to run live smoke.",
+    );
     process.exit(1);
   }
 
@@ -62,15 +75,27 @@ async function main(): Promise<void> {
   });
 
   const runner = new LocalDurableReplayRunner();
+  const traceId = `smoke-${Date.now()}`;
   const result = await runner.invoke(workflow, {
-    traceId: `smoke-${Date.now()}`,
+    traceId,
     sessionId: "smoke-session",
     tenantId: "dev",
     turn: 1,
     prompt: process.argv.slice(2).join(" ") || "Reply with one sentence confirming durable replay works.",
   });
 
-  console.log(JSON.stringify(result, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        traceId,
+        model: modelName,
+        w3cTraceparent: formatW3cTraceparent(traceId, `smoke-session:1:${modelName}`),
+        result,
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 main().catch((err) => {
