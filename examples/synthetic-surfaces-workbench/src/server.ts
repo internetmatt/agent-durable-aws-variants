@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
-import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   SyntheticWorkbenchEngine,
   type DecideApprovalInput,
@@ -8,6 +10,39 @@ import {
   type VoiceActionInput,
 } from "./engine.js";
 import { renderWorkbenchHtml } from "./ui.js";
+
+function loadDotEnvFiles(): void {
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const candidates = [
+    path.join(pkgRoot, ".env"),
+    path.join(pkgRoot, ".env.local"),
+    path.join(process.cwd(), ".env"),
+    path.join(process.cwd(), ".env.local"),
+  ];
+  const seen = new Set<string>();
+  for (const filePath of candidates) {
+    if (seen.has(filePath) || !fs.existsSync(filePath)) continue;
+    seen.add(filePath);
+    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  }
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -69,6 +104,16 @@ export function createWorkbenchServer(options: { engine?: SyntheticWorkbenchEngi
         return;
       }
 
+      if (method === "GET" && (url.pathname === "/health" || url.pathname === "/healthz")) {
+        const snap = engine.getSnapshot();
+        sendJson(res, 200, {
+          ok: true,
+          targetRepo: snap.targetRepo,
+          connectors: snap.connectors,
+        });
+        return;
+      }
+
       if (method === "GET" && url.pathname === "/api/state") {
         sendJson(res, 200, engine.getSnapshot());
         return;
@@ -127,6 +172,14 @@ export function createWorkbenchServer(options: { engine?: SyntheticWorkbenchEngi
           timestampSeconds: timestampHeader,
           signatureHeader,
         });
+        if (result.signatureValid && result.responseUrl && result.ephemeralText) {
+          sendJson(res, 200, {
+            response_type: "ephemeral",
+            replace_original: false,
+            text: result.ephemeralText,
+          });
+          return;
+        }
         sendJson(res, result.accepted ? 200 : 403, { ...result, state: engine.getSnapshot() });
         return;
       }
@@ -141,7 +194,10 @@ export function createWorkbenchServer(options: { engine?: SyntheticWorkbenchEngi
           rawBody,
           signatureHeader,
         });
-        sendJson(res, result.accepted ? 200 : 403, { ...result, state: engine.getSnapshot() });
+        sendJson(res, result.signatureValid ? 200 : 403, {
+          ...result,
+          state: engine.getSnapshot(),
+        });
         return;
       }
 
@@ -207,9 +263,15 @@ const isDirectExecution =
   typeof process.argv[1] === "string" && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectExecution) {
+  loadDotEnvFiles();
   const port = Number(process.env.PORT ?? 4899);
-  const { server } = createWorkbenchServer();
+  const { server, engine } = createWorkbenchServer();
   server.listen(port, "127.0.0.1", () => {
-    console.log(`Synthetic Multi-Surface Workbench running at http://127.0.0.1:${port}`);
+    const snap = engine.getSnapshot();
+    console.log(
+      `Synthetic Multi-Surface Workbench running at http://127.0.0.1:${port} ` +
+        `(target=${snap.targetRepo.ownerRepo}:${snap.targetRepo.filePath}, ` +
+        `slack=${snap.connectors.slack.mode}, linear=${snap.connectors.linear.mode}, github=${snap.connectors.github.mode})`,
+    );
   });
 }

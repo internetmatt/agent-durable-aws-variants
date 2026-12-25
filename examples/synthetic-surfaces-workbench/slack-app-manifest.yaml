@@ -1,0 +1,21 @@
+display_information:
+  name: Pixel Exhibit Factory Bridge
+  description: ADR 0001 signed human approval gate for internetmatt/pixelexhibit (draft-only PRs)
+  background_color: "#0d1016"
+features:
+  bot_user:
+    display_name: Iggy Factory Bot
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - chat:write.public
+settings:
+  interactivity:
+    is_enabled: true
+    # Replace <YOUR_TUNNEL_HOST> with your active cloudflared / ngrok / tailscale funnel HTTPS host
+    request_url: https://<YOUR_TUNNEL_HOST>/api/slack/actions
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

@@ -182,6 +182,8 @@ export function renderWorkbenchHtml(): string {
 <header>
   <div class="brand">Synthetic Multi-Surface Workbench</div>
   <span id="lanePill" class="pill">lane: simulated</span>
+  <span id="targetPill" class="pill">target: internetmatt/pixelexhibit</span>
+  <span id="connPill" class="pill">connectors: synthetic</span>
   <span id="pendingPill" class="pill">0 pending</span>
   <div class="toolbar">
     <button class="primary" onclick="startDemoDeploy()">New Deploy Run</button>
@@ -362,6 +364,18 @@ function renderTabs() {
   lanePill.textContent = "lane: " + d.modelLane.mode + " (" + d.modelLane.provider + ")";
   lanePill.className = "pill " + (d.modelLane.mode === "live" ? "live" : "");
 
+  const targetPill = document.getElementById("targetPill");
+  if (targetPill && d.targetRepo) {
+    targetPill.textContent = "target: " + d.targetRepo.ownerRepo + " (" + d.targetRepo.filePath + ")";
+  }
+
+  const connPill = document.getElementById("connPill");
+  if (connPill && d.connectors) {
+    const liveList = ["slack", "linear", "github"].filter(k => d.connectors[k]?.mode === "live");
+    connPill.textContent = liveList.length ? ("live: " + liveList.join(", ")) : "connectors: synthetic";
+    connPill.className = "pill " + (liveList.length ? "live" : "");
+  }
+
   const pendingPill = document.getElementById("pendingPill");
   pendingPill.textContent = d.pendingApprovals + " pending";
   pendingPill.className = "pill " + (d.pendingApprovals > 0 ? "pending" : "");
@@ -371,13 +385,17 @@ function renderSlack() {
   const d = STATE.data;
   const channels = ["approvals", "ops-alerts", "eng-factory"];
   const msgs = d.slackMessages.filter(m => m.channel === STATE.slackChannel);
+  const actorOptions = Array.from(new Set([...(d.approverAllowlist || ["ops-lead", "sec-reviewer"]), "pixelexhibit-member", "untrusted-guest"]));
+  if (!actorOptions.includes(STATE.actorId)) {
+    STATE.actorId = actorOptions[0];
+  }
   return '<section class="surface">' +
     '<div class="surface-head">' +
       '<span>Slack — #' + esc(STATE.slackChannel) + '</span>' +
       '<div style="display:flex;gap:8px;align-items:center;font-weight:400">' +
         '<label style="font-size:11px;color:var(--muted)">Actor ' +
           '<select onchange="STATE.actorId=this.value">' +
-            ["ops-lead", "sec-reviewer", "untrusted-guest"].map(a => '<option value="' + a + '" ' + (STATE.actorId === a ? "selected" : "") + ">" + a + "</option>").join("") +
+            actorOptions.map(a => '<option value="' + esc(a) + '" ' + (STATE.actorId === a ? "selected" : "") + ">" + esc(a) + "</option>").join("") +
           '</select>' +
         '</label>' +
         '<label style="font-size:11px;color:var(--muted);display:flex;gap:4px;align-items:center">' +
