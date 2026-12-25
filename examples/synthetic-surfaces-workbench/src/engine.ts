@@ -40,7 +40,7 @@ export type SurfaceId =
 
 export type SlackChannel = "approvals" | "ops-alerts" | "eng-factory";
 export type DiscordChannel = "agent-ops" | "deployments";
-export type ApprovalStatus = "awaiting_approval" | "approved" | "rejected" | "revised" | "expired";
+export type ApprovalStatus = "awaiting_approval" | "approved" | "rejected" | "revised" | "expired" | "failed";
 
 export interface SlackApprovalCard {
   runId: string;
@@ -301,6 +301,7 @@ export class SyntheticWorkbenchEngine {
       linearIssueUuid?: string;
       linearIssueUrl?: string;
       draftPrUrl?: string;
+      githubError?: string;
     }
   >();
   private readonly mobilePushes: MobilePushItem[] = [];
@@ -513,6 +514,10 @@ export class SyntheticWorkbenchEngine {
     }
   }
 
+  private isLiveConnectorMode(): boolean {
+    return Boolean(this.slackConnector || this.githubConnector || this.linearConnector);
+  }
+
   getSnapshot(): WorkbenchSnapshot {
     const runs = [...this.runs.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return {
@@ -545,7 +550,7 @@ export class SyntheticWorkbenchEngine {
           draftOnly: true,
         },
       },
-      approverAllowlist: [...this.approverAllowlist],
+      approverAllowlist: this.isLiveConnectorMode() ? [] : [...this.approverAllowlist],
       unreadNotifications: this.notifications.filter((n) => !n.read).length,
       pendingApprovals: runs.filter((r) => r.status === "awaiting_approval").length,
       slackMessages: this.slackMessages.map((m) => ({
@@ -648,10 +653,24 @@ export class SyntheticWorkbenchEngine {
         deploy_prod: async () => {
           const run = this.runs.get(runId);
           const approvedBy = counters.approvedBy ?? "operator";
-          const draftPrUrl = run
-            ? await this.openOrReconcileDraftPr(run, approvedBy)
-            : `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
           const meta = this.runMeta.get(runId) ?? {};
+          delete meta.githubError;
+          this.runMeta.set(runId, meta);
+          let draftPrUrl: string;
+          try {
+            draftPrUrl = run
+              ? await this.openOrReconcileDraftPr(run, approvedBy)
+              : `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+          } catch (err) {
+            if (this.githubConnector) {
+              const message = err instanceof Error ? err.message : "unknown_error";
+              meta.githubError = message;
+              delete meta.draftPrUrl;
+              this.runMeta.set(runId, meta);
+              this.recordConnectorError("github", "openOrReconcileDraftPr", err);
+            }
+            throw err;
+          }
           meta.draftPrUrl = draftPrUrl;
           this.runMeta.set(runId, meta);
           return {
@@ -1071,6 +1090,7 @@ export class SyntheticWorkbenchEngine {
     run.commitLog = commitLog;
     run.updatedAt = now;
 
+    let githubFailed = false;
     if (resumed.status === "completed") {
       run.status =
         decision === "revised"
@@ -1084,17 +1104,34 @@ export class SyntheticWorkbenchEngine {
       run.trajectory = resumed.result.trajectory;
 
       if (decision === "approved") {
-        run.draftPrUrl =
-          this.runMeta.get(run.runId)?.draftPrUrl ??
-          `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+        const metaForPr = this.runMeta.get(run.runId);
+        const deployError = resumed.result.trajectory.some(
+          (step) => step.toolName === "deploy_prod" && step.status === "error",
+        );
+        if (this.githubConnector) {
+          if (!metaForPr?.draftPrUrl || metaForPr.githubError || deployError) {
+            githubFailed = true;
+            run.status = "failed";
+            run.draftPrUrl = undefined;
+            run.reason = metaForPr?.githubError ?? "github_draft_pr_failed";
+          } else {
+            run.draftPrUrl = metaForPr.draftPrUrl;
+          }
+        } else {
+          run.draftPrUrl =
+            metaForPr?.draftPrUrl ??
+            `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+        }
       }
     }
 
-    this.syncCardsStatus(run.runId, decision, actorId, note);
+    const cardStatus: ApprovalStatus = githubFailed ? "failed" : decision;
+    this.syncCardsStatus(run.runId, cardStatus, actorId, note);
 
     const cardMsg = this.slackMessages.find((m) => m.approvalCard?.runId === run.runId);
-    const replyText =
-      decision === "approved"
+    const replyText = githubFailed
+      ? `Approved by ${actorId} via ${surface}, but GitHub draft PR creation failed: ${run.reason}`
+      : decision === "approved"
         ? `Approved by ${actorId} via ${surface}. Replayed step 1 at $0 (modelCalls: ${priorModelCalls} -> ${run.modelCalls}). Draft PR: ${run.draftPrUrl}`
         : decision === "revised"
           ? `Revision requested by ${actorId} via ${surface}: "${note ?? "Switch to canary rollout"}". Agent self-healed on next turn.`
@@ -1108,13 +1145,13 @@ export class SyntheticWorkbenchEngine {
 
     this.discordMessages.push({
       id: this.nextId("dsc"),
-      channel: decision === "approved" ? "deployments" : "agent-ops",
+      channel: decision === "approved" && !githubFailed ? "deployments" : "agent-ops",
       author: "Projecto Relay",
-      text: `${run.runId} ${decision} by ${actorId} (via ${surface})`,
+      text: `${run.runId} ${githubFailed ? "failed" : decision} by ${actorId} (via ${surface})`,
       createdAt: now,
     });
 
-    if (decision === "approved") {
+    if (decision === "approved" && !githubFailed) {
       this.emails.unshift({
         id: this.nextId("eml"),
         to: "operator@example.test",
@@ -1149,7 +1186,7 @@ export class SyntheticWorkbenchEngine {
       }
     }
 
-    if (decision === "approved" && run.draftPrUrl && meta?.linearIssueId && this.linearConnector) {
+    if (decision === "approved" && !githubFailed && run.draftPrUrl && meta?.linearIssueId && this.linearConnector) {
       const linearConn = this.linearConnector;
       const targetIssueId = meta.linearIssueUuid ?? meta.linearIssueId;
       try {
@@ -1168,13 +1205,14 @@ export class SyntheticWorkbenchEngine {
 
     this.pushNotification({
       surface,
-      severity:
-        decision === "approved"
+      severity: githubFailed
+        ? "warning"
+        : decision === "approved"
           ? "success"
           : decision === "revised"
             ? "warning"
             : "info",
-      title: `${run.runId} ${decision} (${actorId})`,
+      title: githubFailed ? `${run.runId} failed (${actorId})` : `${run.runId} ${decision} (${actorId})`,
       body: replyText,
       runId: run.runId,
     });
@@ -1193,6 +1231,16 @@ export class SyntheticWorkbenchEngine {
 
     if (!run || !gatewayRec) {
       return { accepted: false, reason: "run_not_found" };
+    }
+
+    if (this.isLiveConnectorMode()) {
+      this.recordSecurityRejection(
+        input.runId,
+        input.actorId,
+        surface,
+        "synthetic_approval_disabled_in_live_mode",
+      );
+      return { accepted: false, reason: "synthetic_approval_disabled_in_live_mode", run: { ...run } };
     }
 
     const nowEpoch = this.currentEpochSeconds();
