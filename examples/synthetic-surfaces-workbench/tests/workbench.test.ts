@@ -49,6 +49,10 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
       assert.ok(html.includes(label), `Missing surface label in HTML: ${label}`);
     }
 
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch?.[1], "Missing inline <script> block in HTML");
+    assert.doesNotThrow(() => new Function(scriptMatch[1]), "Inline <script> must parse cleanly");
+
     const stateRes = await fetch(`${baseUrl}/api/state`);
     assert.equal(stateRes.status, 200);
     const state = (await stateRes.json()) as WorkbenchSnapshot;
