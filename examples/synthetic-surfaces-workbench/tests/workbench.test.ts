@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { computeHmacSha256Hex, computeSlackSignature } from "@agent-durable/contracts";
-import type { WorkbenchSnapshot } from "../src/engine.js";
+import {
+  createGitHubConnector,
+  createLinearConnector,
+  createSlackConnector,
+} from "@agent-durable/variant-10-pi-agent-durable-bridge";
+import { SyntheticWorkbenchEngine, type WorkbenchSnapshot } from "../src/engine.js";
 import { createWorkbenchServer } from "../src/server.js";
 
 describe("Synthetic Multi-Surface Interaction Workbench", () => {
@@ -305,6 +310,277 @@ describe("Synthetic Multi-Surface Interaction Workbench", () => {
     } finally {
       await new Promise<void>((resolve, reject) => {
         isolated.server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
+  it("8. runs two-user Operator vs Sandbox non-operator verification on example-org/sandbox-exhibit (ADR 0001)", async () => {
+    const slackApiPosts: Array<Record<string, unknown>> = [];
+    const linearComments: Array<{ issueId: string; body: string }> = [];
+    const githubOps: string[] = [];
+
+    const env: NodeJS.ProcessEnv = {
+      GITHUB_OWNER_REPO: "example-org/sandbox-exhibit",
+      GITHUB_BASE_BRANCH: "main",
+      GITHUB_TARGET_FILE: "studies/christmas-tree/index.html",
+      SLACK_CHANNEL_ID: "C_SANDBOX_APPROVALS",
+      SLACK_SIGNING_SECRET: "live-slack-secret-test",
+      SLACK_APPROVER_ALLOWLIST: "U_OPERATOR_ALICE",
+      LINEAR_WEBHOOK_SECRET: "live-linear-secret-test",
+      LINEAR_TRIGGER_LABEL: "factory-ready",
+    };
+
+    const slackConnector = createSlackConnector({
+      botToken: "fake-xoxb",
+      signingSecret: env.SLACK_SIGNING_SECRET!,
+      approverAllowlist: ["U_OPERATOR_ALICE"],
+      defaultChannel: env.SLACK_CHANNEL_ID!,
+      fetchImpl: async (_url, init) => {
+        slackApiPosts.push(JSON.parse(init?.body ?? "{}") as Record<string, unknown>);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, ts: "1735001111.000100" }),
+          text: async () => "",
+        };
+      },
+    });
+
+    const linearConnector = createLinearConnector({
+      apiKey: "fake-lin-key",
+      webhookSecret: env.LINEAR_WEBHOOK_SECRET!,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init?.body ?? "{}") as { variables: { issueId: string; body: string } };
+        linearComments.push(body.variables);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { commentCreate: { success: true, comment: { id: "c-live-1" } } } }),
+          text: async () => "",
+        };
+      },
+    });
+
+    const githubConnector = createGitHubConnector({
+      token: "fake-draft-pat",
+      ownerRepo: "example-org/sandbox-exhibit",
+      fetchImpl: async (url, init) => {
+        const method = init?.method ?? "GET";
+        githubOps.push(`${method}:${url}`);
+        if (method === "GET" && url.includes("/pulls?")) {
+          return { ok: true, status: 200, json: async () => [], text: async () => "" };
+        }
+        if (method === "GET" && url.includes("/git/ref/heads/iggy/")) {
+          return { ok: false, status: 404, json: async () => ({}), text: async () => "Not Found" };
+        }
+        if (method === "GET" && url.endsWith("/git/ref/heads/main")) {
+          return { ok: true, status: 200, json: async () => ({ object: { sha: "sha-main-1111111" } }), text: async () => "" };
+        }
+        if (method === "POST" && url.endsWith("/git/refs")) {
+          return { ok: true, status: 201, json: async () => ({ ref: "refs/heads/iggy/branch" }), text: async () => "" };
+        }
+        if (method === "GET" && url.includes("/contents/studies/christmas-tree/index.html")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              sha: "tree-blob-sha",
+              content: Buffer.from("<html><body>Christmas Tree</body></html>\n", "utf8").toString("base64"),
+            }),
+            text: async () => "",
+          };
+        }
+        if (method === "PUT" && url.includes("/contents/studies/christmas-tree/index.html")) {
+          return { ok: true, status: 200, json: async () => ({ commit: { sha: "tree-commit-sha" } }), text: async () => "" };
+        }
+        if (method === "POST" && url.endsWith("/pulls")) {
+          const parsed = JSON.parse(init?.body ?? "{}") as { draft?: boolean };
+          assert.equal(parsed.draft, true, "GitHub PR must strictly be draft-only");
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({ number: 42, html_url: "https://github.com/example-org/sandbox-exhibit/pull/42" }),
+            text: async () => "",
+          };
+        }
+        throw new Error(`Unexpected GitHub call: ${method} ${url}`);
+      },
+    });
+
+    const liveEngine = new SyntheticWorkbenchEngine({
+      env,
+      slackConnector,
+      linearConnector,
+      githubConnector,
+    });
+    const live = createWorkbenchServer({ engine: liveEngine });
+    await new Promise<void>((resolve) => {
+      live.server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const liveBase = `http://127.0.0.1:${(live.server.address() as AddressInfo).port}`;
+
+    try {
+      // Health check reports live target + connectors without secrets
+      const healthRes = await fetch(`${liveBase}/health`);
+      assert.equal(healthRes.status, 200);
+      const health = (await healthRes.json()) as {
+        targetRepo: { ownerRepo: string; filePath: string };
+        connectors: { slack: { mode: string }; linear: { mode: string }; github: { mode: string; draftOnly: boolean } };
+      };
+      assert.equal(health.targetRepo.ownerRepo, "example-org/sandbox-exhibit");
+      assert.equal(health.targetRepo.filePath, "studies/christmas-tree/index.html");
+      assert.equal(health.connectors.slack.mode, "live");
+      assert.equal(health.connectors.linear.mode, "live");
+      assert.equal(health.connectors.github.mode, "live");
+      assert.equal(health.connectors.github.draftOnly, true);
+
+      // 1. Validly signed Linear webhook WITHOUT factory-ready label returns 200 (ignored, doesn't disable webhook)
+      const nonMatchingLinear = JSON.stringify({
+        type: "Issue",
+        action: "create",
+        url: "https://linear.app/example-org/issue/SAN-100",
+        data: {
+          id: "uuid-san-100",
+          identifier: "SAN-100",
+          title: "Christmas tree snow tweak",
+          labels: [{ name: "triage" }],
+        },
+      });
+      const ignoredRes = await fetch(`${liveBase}/api/webhooks/linear`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "linear-signature": computeHmacSha256Hex(env.LINEAR_WEBHOOK_SECRET!, nonMatchingLinear),
+        },
+        body: nonMatchingLinear,
+      });
+      assert.equal(ignoredRes.status, 200);
+      const ignoredData = (await ignoredRes.json()) as { created: boolean; reason?: string };
+      assert.equal(ignoredData.created, false);
+      assert.equal(ignoredData.reason, "trigger_label_absent");
+
+      // 2. Real Linear factory-ready webhook creates suspended run + comments on Linear + posts Slack Block Kit card
+      const readyLinear = JSON.stringify({
+        type: "Issue",
+        action: "update",
+        url: "https://linear.app/example-org/issue/SAN-100/christmas-tree-snow-tweak",
+        data: {
+          id: "uuid-san-100",
+          identifier: "SAN-100",
+          title: "Add factory trace stamp to Christmas Tree study",
+          labels: [{ name: "factory-ready" }],
+        },
+      });
+      const readyRes = await fetch(`${liveBase}/api/webhooks/linear`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "linear-signature": computeHmacSha256Hex(env.LINEAR_WEBHOOK_SECRET!, readyLinear),
+        },
+        body: readyLinear,
+      });
+      assert.equal(readyRes.status, 200);
+      const readyData = (await readyRes.json()) as {
+        accepted: boolean;
+        created: boolean;
+        run?: { runId: string; scopeRevision?: string; action?: string; status: string };
+      };
+      assert.equal(readyData.accepted, true);
+      assert.equal(readyData.created, true);
+      assert.equal(readyData.run?.status, "awaiting_approval");
+      assert.equal(linearComments.length, 1);
+      assert.equal(linearComments[0]?.issueId, "uuid-san-100");
+      assert.ok(slackApiPosts.some((p) => Array.isArray(p.blocks)));
+
+      // 3. Voice prepares / attempts mutation -> blocked fail-closed (ADR 0001), posts Slack handoff
+      const voiceRes = await fetch(`${liveBase}/api/voice/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "transcript", text: "approve deploy christmas tree" }),
+      });
+      assert.equal(voiceRes.status, 200);
+      const voiceData = (await voiceRes.json()) as { blockedMutation?: boolean; outcome?: string };
+      assert.equal(voiceData.blockedMutation, true);
+      assert.equal(voiceData.outcome, "spoken_authority_blocked");
+
+      // 4. User 2 (Sandbox non-operator member) taps Approve in Slack -> ephemeral denial, run stays suspended!
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const buttonValue = JSON.stringify({
+        runId: readyData.run!.runId,
+        action: readyData.run!.action ?? "deploy_prod",
+        scopeRevision: readyData.run!.scopeRevision ?? "",
+        decision: "approved",
+      });
+      const memberSlackBody = `payload=${encodeURIComponent(
+        JSON.stringify({
+          type: "block_actions",
+          user: { id: "U_SANDBOX_MEMBER", username: "sandbox-member" },
+          channel: { id: "C_SANDBOX_APPROVALS" },
+          message: { ts: "1735001111.000100" },
+          response_url: "https://hooks.slack.com/actions/T/B/member",
+          actions: [{ action_id: "approve_action", value: buttonValue }],
+        }),
+      )}`;
+      const memberSlackRes = await fetch(`${liveBase}/api/slack/actions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": String(nowEpoch),
+          "x-slack-signature": computeSlackSignature(env.SLACK_SIGNING_SECRET!, nowEpoch, memberSlackBody),
+        },
+        body: memberSlackBody,
+      });
+      assert.equal(memberSlackRes.status, 200);
+      const memberAck = (await memberSlackRes.json()) as { response_type?: string; text?: string };
+      assert.equal(memberAck.response_type, "ephemeral");
+      assert.match(memberAck.text ?? "", /approver_not_allowed/);
+
+      const midState = (await (await fetch(`${liveBase}/api/state`)).json()) as WorkbenchSnapshot;
+      assert.equal(midState.runs.find((r) => r.runId === readyData.run!.runId)?.status, "awaiting_approval");
+
+      // 5. User 1 (Operator) taps Approve in Slack -> immediate ACK + background resume opens Draft PR + links Linear + replies in Slack thread
+      const opSlackBody = `payload=${encodeURIComponent(
+        JSON.stringify({
+          type: "block_actions",
+          user: { id: "U_OPERATOR_ALICE", username: "alice" },
+          channel: { id: "C_SANDBOX_APPROVALS" },
+          message: { ts: "1735001111.000100" },
+          response_url: "https://hooks.slack.com/actions/T/B/op",
+          actions: [{ action_id: "approve_action", value: buttonValue }],
+        }),
+      )}`;
+      const opSlackRes = await fetch(`${liveBase}/api/slack/actions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": String(nowEpoch + 1),
+          "x-slack-signature": computeSlackSignature(env.SLACK_SIGNING_SECRET!, nowEpoch + 1, opSlackBody),
+        },
+        body: opSlackBody,
+      });
+      assert.equal(opSlackRes.status, 200);
+      const opAck = (await opSlackRes.json()) as { response_type?: string; text?: string };
+      assert.equal(opAck.response_type, "ephemeral");
+      assert.match(opAck.text ?? "", /Approved/);
+
+      // Wait briefly for async resume to finish Draft PR + Linear linkback + Slack thread reply
+      let finalRun: WorkbenchSnapshot["runs"][number] | undefined;
+      for (let i = 0; i < 30; i += 1) {
+        const snap = (await (await fetch(`${liveBase}/api/state`)).json()) as WorkbenchSnapshot;
+        finalRun = snap.runs.find((r) => r.runId === readyData.run!.runId);
+        if (finalRun?.status === "approved" && finalRun.draftPrUrl) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(finalRun?.status, "approved");
+      assert.equal(finalRun?.draftPrUrl, "https://github.com/example-org/sandbox-exhibit/pull/42");
+      assert.ok(finalRun!.replayedSteps >= 1);
+      assert.equal(githubOps.some((op) => op.includes("/merge")), false, "Zero automated merge invariant");
+      assert.equal(linearComments.length, 2, "Initial intake comment + Draft PR linkback comment");
+      assert.match(linearComments[1]!.body, /https:\/\/github\.com\/example-org\/sandbox-exhibit\/pull\/42/);
+      assert.ok(slackApiPosts.some((p) => String(p.text ?? "").includes("pull/42") && p.thread_ts === "1735001111.000100"));
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        live.server.close((err) => (err ? reject(err) : resolve()));
       });
     }
   });

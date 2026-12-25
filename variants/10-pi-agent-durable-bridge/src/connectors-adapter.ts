@@ -1,6 +1,7 @@
 import {
   LinearIntakeCoordinator,
   SlackApprovalGateway,
+  verifyHmacSha256Hex,
   type FactoryIntakeRun,
   type LinearIssueLabelEvent,
   type SlackActionOutcome,
@@ -30,6 +31,9 @@ export interface SlackApprovalCardPacket {
   prompt: string;
   scopeRevision: string;
   channel?: string;
+  targetRepo?: string;
+  targetFile?: string;
+  sourceUrl?: string;
   ttlSeconds?: number;
   nowEpochSeconds?: number;
 }
@@ -45,15 +49,37 @@ export interface SlackInteractiveWebhookInput {
   ) => Promise<void> | void;
 }
 
-export function parseSlackInteractivePayload(rawBody: string): SlackApprovalActionPayload {
+export interface SlackInteractiveEnvelope {
+  payload: SlackApprovalActionPayload;
+  responseUrl?: string;
+  channelId?: string;
+  messageTs?: string;
+  actorName?: string;
+}
+
+export function parseSlackInteractiveEnvelope(rawBody: string): SlackInteractiveEnvelope {
   const trimmed = rawBody.trim();
   const parsedJson = trimmed.startsWith("{")
     ? (JSON.parse(trimmed) as Record<string, unknown>)
     : (JSON.parse(new URLSearchParams(trimmed).get("payload") ?? "{}") as Record<string, unknown>);
 
+  const responseUrl =
+    typeof parsedJson.response_url === "string" && parsedJson.response_url.trim()
+      ? parsedJson.response_url.trim()
+      : undefined;
+  const channelObj = (parsedJson.channel ?? {}) as { id?: string };
+  const messageObj = (parsedJson.message ?? {}) as { ts?: string };
+  const userObj = (parsedJson.user ?? {}) as { id?: string; username?: string; name?: string };
+
   // Support both direct SlackApprovalActionPayload JSON and Slack Block Kit `actions[0].value`
   if (typeof parsedJson.runId === "string" && typeof parsedJson.actorId === "string") {
-    return parsedJson as unknown as SlackApprovalActionPayload;
+    return {
+      payload: parsedJson as unknown as SlackApprovalActionPayload,
+      responseUrl,
+      channelId: typeof channelObj.id === "string" ? channelObj.id : undefined,
+      messageTs: typeof messageObj.ts === "string" ? messageObj.ts : undefined,
+      actorName: typeof userObj.username === "string" ? userObj.username : userObj.name,
+    };
   }
 
   const actions = Array.isArray(parsedJson.actions)
@@ -63,16 +89,25 @@ export function parseSlackInteractivePayload(rawBody: string): SlackApprovalActi
   const valueObj = firstAction?.value
     ? (JSON.parse(firstAction.value) as Record<string, unknown>)
     : {};
-  const userObj = (parsedJson.user ?? {}) as { id?: string };
 
   return {
-    runId: String(valueObj.runId ?? ""),
-    actorId: String(valueObj.actorId ?? userObj.id ?? ""),
-    decision: (valueObj.decision === "rejected" ? "rejected" : "approved") as "approved" | "rejected",
-    action: String(valueObj.action ?? firstAction?.action_id ?? ""),
-    scopeRevision: String(valueObj.scopeRevision ?? ""),
-    deliveryId: String(valueObj.deliveryId ?? parsedJson.trigger_id ?? `dlv-${Date.now()}`),
+    payload: {
+      runId: String(valueObj.runId ?? ""),
+      actorId: String(valueObj.actorId ?? userObj.id ?? ""),
+      decision: (valueObj.decision === "rejected" ? "rejected" : "approved") as "approved" | "rejected",
+      action: String(valueObj.action ?? firstAction?.action_id ?? ""),
+      scopeRevision: String(valueObj.scopeRevision ?? ""),
+      deliveryId: String(valueObj.deliveryId ?? parsedJson.trigger_id ?? `dlv-${Date.now()}`),
+    },
+    responseUrl,
+    channelId: typeof channelObj.id === "string" ? channelObj.id : undefined,
+    messageTs: typeof messageObj.ts === "string" ? messageObj.ts : undefined,
+    actorName: typeof userObj.username === "string" ? userObj.username : userObj.name,
   };
+}
+
+export function parseSlackInteractivePayload(rawBody: string): SlackApprovalActionPayload {
+  return parseSlackInteractiveEnvelope(rawBody).payload;
 }
 
 export interface SlackConnector {
@@ -141,14 +176,18 @@ export function createSlackConnector(options: SlackConnectorOptions): SlackConne
     async postApprovalCard(packet: SlackApprovalCardPacket) {
       const channel = packet.channel ?? options.defaultChannel;
       const nowEpoch = packet.nowEpochSeconds ?? Math.floor(Date.now() / 1000);
-      const record = gateway.createPendingApproval({
-        runId: packet.runId,
-        traceId: packet.traceId,
-        action: packet.action,
-        packet: { prompt: packet.prompt, scopeRevision: packet.scopeRevision },
-        ttlSeconds: packet.ttlSeconds ?? 3600,
-        nowEpochSeconds: nowEpoch,
-      });
+      const existing = gateway.get(packet.runId);
+      const record =
+        existing && existing.status === "awaiting_approval" && existing.action === packet.action
+          ? existing
+          : gateway.createPendingApproval({
+              runId: packet.runId,
+              traceId: packet.traceId,
+              action: packet.action,
+              packet: { prompt: packet.prompt, scopeRevision: packet.scopeRevision },
+              ttlSeconds: packet.ttlSeconds ?? 3600,
+              nowEpochSeconds: nowEpoch,
+            });
 
       const makeButtonValue = (decision: "approved" | "rejected") =>
         JSON.stringify({
@@ -158,6 +197,11 @@ export function createSlackConnector(options: SlackConnectorOptions): SlackConne
           decision,
         });
 
+      const targetLine = packet.targetRepo
+        ? `\n*Target:* \`${packet.targetRepo}\`${packet.targetFile ? ` (\`${packet.targetFile}\`)` : ""}`
+        : "";
+      const sourceLine = packet.sourceUrl ? `\n*Source:* <${packet.sourceUrl}|Linear Issue>` : "";
+
       const result = await postSlackApi("chat.postMessage", {
         channel,
         text: `Approval required for ${packet.runId}: ${packet.action}`,
@@ -166,7 +210,7 @@ export function createSlackConnector(options: SlackConnectorOptions): SlackConne
             type: "section",
             text: {
               type: "mrkdwn",
-              text: `*Approval Required — \`${packet.runId}\`*\n*Action:* \`${record.action}\`\n${packet.prompt}\n*Scope Rev:* \`${record.scopeRevision}\``,
+              text: `*Approval Required — \`${packet.runId}\`*\n*Action:* \`${record.action}\`${targetLine}${sourceLine}\n${packet.prompt}\n*Scope Rev:* \`${record.scopeRevision}\``,
             },
           },
           {
@@ -226,6 +270,18 @@ export interface GitHubConnectorOptions {
 
 export interface GitHubConnector {
   findExistingPrByBranch(branch: string): Promise<FactoryDraftPr | null>;
+  prepareDraftBranch(input: {
+    branch: string;
+    base?: string;
+    filePath: string;
+    commitMessage: string;
+    transformContent: (existingContent: string) => string;
+  }): Promise<{
+    branch: string;
+    commitSha: string;
+    filePath: string;
+    createdBranch: boolean;
+  }>;
   openDraftPr(input: {
     branch: string;
     base?: string;
@@ -235,12 +291,39 @@ export interface GitHubConnector {
   commentOnIssue(issueNumber: number, body: string): Promise<{ id: number; htmlUrl: string }>;
 }
 
+const SLUG_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+function validateOwnerRepo(raw: string): string {
+  const cleaned = trimEdgeSlashes(raw);
+  const parts = cleaned.split("/");
+  if (
+    parts.length !== 2 ||
+    !SLUG_SEGMENT_RE.test(parts[0] ?? "") ||
+    !SLUG_SEGMENT_RE.test(parts[1] ?? "")
+  ) {
+    throw new Error(`Invalid GitHub ownerRepo slug: "${raw}"`);
+  }
+  return cleaned;
+}
+
+function validateRepoFilePath(rawPath: string): string {
+  const cleaned = rawPath.trim();
+  if (!cleaned || cleaned.startsWith("/") || cleaned.includes("\\")) {
+    throw new Error(`Invalid repository filePath: "${rawPath}"`);
+  }
+  const segments = cleaned.split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+    throw new Error(`Invalid repository filePath segment: "${rawPath}"`);
+  }
+  return cleaned;
+}
+
 /**
  * Draft-only GitHub REST connector compatible with `DurableFactoryRunDeps` (variant 07).
  * Deliberately exposes ZERO merge endpoints or methods — human operators alone merge.
  */
 export function createGitHubConnector(options: GitHubConnectorOptions): GitHubConnector {
-  const ownerRepo = trimEdgeSlashes(options.ownerRepo);
+  const ownerRepo = validateOwnerRepo(options.ownerRepo);
   const [owner = ""] = ownerRepo.split("/");
   const apiBaseUrl = trimTrailingSlashes(options.apiBaseUrl ?? "https://api.github.com");
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as GatewayFetch);
@@ -251,6 +334,9 @@ export function createGitHubConnector(options: GitHubConnectorOptions): GitHubCo
     Authorization: `Bearer ${options.token}`,
     "X-GitHub-Api-Version": "2022-11-28",
   });
+
+  const encodeGitRef = (ref: string): string =>
+    ref.split("/").map(encodeURIComponent).join("/");
 
   return {
     async findExistingPrByBranch(branch: string): Promise<FactoryDraftPr | null> {
@@ -276,6 +362,98 @@ export function createGitHubConnector(options: GitHubConnectorOptions): GitHubCo
         branch: hit.head?.ref ?? branch,
         draft: true,
       };
+    },
+
+    async prepareDraftBranch(input) {
+      const base = input.base ?? "main";
+      const filePath = validateRepoFilePath(input.filePath);
+      const encodedBranchRef = encodeGitRef(input.branch);
+      const encodedBaseRef = encodeGitRef(base);
+
+      // 1. Check whether the deterministic draft branch already exists (crash-safe idempotency)
+      let createdBranch = false;
+      let commitSha = "";
+      const existingRefRes = await fetchImpl(
+        `${apiBaseUrl}/repos/${ownerRepo}/git/ref/heads/${encodedBranchRef}`,
+        { method: "GET", headers: headers() },
+      );
+
+      if (existingRefRes.ok) {
+        const refData = (await existingRefRes.json()) as { object?: { sha?: string } };
+        commitSha = refData.object?.sha ?? "";
+      } else if (existingRefRes.status === 404) {
+        const baseRefRes = await fetchImpl(
+          `${apiBaseUrl}/repos/${ownerRepo}/git/ref/heads/${encodedBaseRef}`,
+          { method: "GET", headers: headers() },
+        );
+        if (!baseRefRes.ok) {
+          const detail = await baseRefRes.text().catch(() => "");
+          throw new Error(`GitHub get base ref "${base}" HTTP ${baseRefRes.status}: ${detail.slice(0, 200)}`);
+        }
+        const baseData = (await baseRefRes.json()) as { object?: { sha?: string } };
+        const baseSha = baseData.object?.sha;
+        if (!baseSha) {
+          throw new Error(`GitHub base ref "${base}" returned no commit SHA`);
+        }
+
+        const createRefRes = await fetchImpl(`${apiBaseUrl}/repos/${ownerRepo}/git/refs`, {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            ref: `refs/heads/${input.branch}`,
+            sha: baseSha,
+          }),
+        });
+        if (!createRefRes.ok) {
+          const detail = await createRefRes.text().catch(() => "");
+          throw new Error(`GitHub create branch "${input.branch}" HTTP ${createRefRes.status}: ${detail.slice(0, 200)}`);
+        }
+        createdBranch = true;
+        commitSha = baseSha;
+      } else {
+        const detail = await existingRefRes.text().catch(() => "");
+        throw new Error(`GitHub get branch ref HTTP ${existingRefRes.status}: ${detail.slice(0, 200)}`);
+      }
+
+      // 2. Read target file on the branch and commit updated content if changed
+      const encodedFilePath = filePath.split("/").map(encodeURIComponent).join("/");
+      const fileRes = await fetchImpl(
+        `${apiBaseUrl}/repos/${ownerRepo}/contents/${encodedFilePath}?ref=${encodeURIComponent(input.branch)}`,
+        { method: "GET", headers: headers() },
+      );
+      if (!fileRes.ok) {
+        const detail = await fileRes.text().catch(() => "");
+        throw new Error(`GitHub get contents "${filePath}" HTTP ${fileRes.status}: ${detail.slice(0, 200)}`);
+      }
+      const fileData = (await fileRes.json()) as { sha?: string; content?: string; encoding?: string };
+      const existingContent = fileData.content
+        ? Buffer.from(fileData.content.replaceAll("\n", ""), "base64").toString("utf8")
+        : "";
+      const nextContent = input.transformContent(existingContent);
+
+      if (nextContent !== existingContent) {
+        const putRes = await fetchImpl(
+          `${apiBaseUrl}/repos/${ownerRepo}/contents/${encodedFilePath}`,
+          {
+            method: "PUT",
+            headers: headers(),
+            body: JSON.stringify({
+              message: input.commitMessage,
+              content: Buffer.from(nextContent, "utf8").toString("base64"),
+              sha: fileData.sha,
+              branch: input.branch,
+            }),
+          },
+        );
+        if (!putRes.ok) {
+          const detail = await putRes.text().catch(() => "");
+          throw new Error(`GitHub update contents "${filePath}" HTTP ${putRes.status}: ${detail.slice(0, 200)}`);
+        }
+        const putData = (await putRes.json()) as { commit?: { sha?: string } };
+        commitSha = putData.commit?.sha ?? commitSha;
+      }
+
+      return { branch: input.branch, commitSha, filePath, createdBranch };
     },
 
     async openDraftPr(input): Promise<FactoryDraftPr> {
@@ -446,7 +624,13 @@ export function createLinearConnector(options: LinearConnectorOptions): LinearCo
       if (!options.webhookSecret) {
         return { accepted: false, created: false, duplicate: false, reason: "missing_webhook_secret" };
       }
+      if (!verifyHmacSha256Hex(options.webhookSecret, input.rawBody, input.signatureHeader)) {
+        return { accepted: false, created: false, duplicate: false, reason: "invalid_signature" };
+      }
       const parsed = JSON.parse(input.rawBody) as {
+        type?: string;
+        action?: string;
+        url?: string;
         issueId?: string;
         issueUrl?: string;
         title?: string;
@@ -459,9 +643,17 @@ export function createLinearConnector(options: LinearConnectorOptions): LinearCo
           labels?: Array<{ name?: string } | string>;
         };
       };
+      if (parsed.type && parsed.type !== "Issue") {
+        return { accepted: true, created: false, duplicate: false, reason: "ignored_non_issue_event" };
+      }
+      if (parsed.action === "remove") {
+        return { accepted: true, created: false, duplicate: false, reason: "ignored_issue_removed" };
+      }
+
+      const issueUuid = parsed.data?.id;
       const event: LinearIssueLabelEvent = {
         issueId: parsed.issueId ?? parsed.data?.identifier ?? parsed.data?.id ?? "",
-        issueUrl: parsed.issueUrl ?? parsed.data?.url ?? "",
+        issueUrl: parsed.issueUrl ?? parsed.data?.url ?? parsed.url ?? "",
         title: parsed.title ?? parsed.data?.title ?? "",
         labels: Array.isArray(parsed.labels)
           ? parsed.labels
@@ -482,7 +674,7 @@ export function createLinearConnector(options: LinearConnectorOptions): LinearCo
             source: { kind: "linear", externalId: args.source.externalId, url: args.source.url },
           }),
         postLinearComment: async (id, body) => {
-          await postComment(id, body);
+          await postComment(issueUuid ?? id, body);
         },
       });
     },

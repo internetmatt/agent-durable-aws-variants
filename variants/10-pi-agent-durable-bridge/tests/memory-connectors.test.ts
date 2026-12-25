@@ -16,6 +16,7 @@ import {
   createMemoryTools,
   createProjectoMemoryAdapter,
   createSlackConnector,
+  parseSlackInteractiveEnvelope,
   type GatewayFetch,
 } from "../src/index.js";
 
@@ -337,5 +338,125 @@ describe("Variant 10: Memory Seam & Slack / GitHub / Linear Connectors", () => {
     assert.equal(bundle.toolSpecs.length, 3);
     assert.ok(bundle.harnessTools.github_open_draft_pr);
     assert.ok(bundle.harnessTools.linear_get_issue);
+  });
+
+  it("GitHub prepareDraftBranch creates branch + commits study file, Slack envelope extracts response_url, and Linear ignores non-Issue webhooks after HMAC check", async () => {
+    const requests: Array<{ method: string; url: string; body?: string }> = [];
+    const github = createGitHubConnector({
+      token: "fake-github-pat",
+      ownerRepo: "example-org/sandbox-exhibit",
+      fetchImpl: async (url, init) => {
+        const method = init?.method ?? "GET";
+        requests.push({ method, url, body: init?.body });
+        if (method === "GET" && url.endsWith("/git/ref/heads/iggy/trace-tree-1")) {
+          return { ok: false, status: 404, json: async () => ({}), text: async () => "Not Found" };
+        }
+        if (method === "GET" && url.endsWith("/git/ref/heads/main")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ object: { sha: "base-sha-111" } }),
+            text: async () => "",
+          };
+        }
+        if (method === "POST" && url.endsWith("/git/refs")) {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({ ref: "refs/heads/iggy/trace-tree-1" }),
+            text: async () => "",
+          };
+        }
+        if (method === "GET" && url.includes("/contents/studies/christmas-tree/index.html")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              sha: "blob-sha-222",
+              content: Buffer.from("<html><body>3D ASCII Tree</body></html>\n", "utf8").toString("base64"),
+              encoding: "base64",
+            }),
+            text: async () => "",
+          };
+        }
+        if (method === "PUT" && url.includes("/contents/studies/christmas-tree/index.html")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ commit: { sha: "commit-sha-333" } }),
+            text: async () => "",
+          };
+        }
+        throw new Error(`Unexpected request: ${method} ${url}`);
+      },
+    });
+
+    const prepared = await github.prepareDraftBranch({
+      branch: "iggy/trace-tree-1",
+      base: "main",
+      filePath: "studies/christmas-tree/index.html",
+      commitMessage: "chore(factory): annotate trace",
+      transformContent: (html) => html.replace("</html>", "<!-- trace-tree-1 -->\n</html>"),
+    });
+    assert.equal(prepared.createdBranch, true);
+    assert.equal(prepared.commitSha, "commit-sha-333");
+    assert.ok(requests.some((r) => r.method === "PUT" && r.url.includes("studies/christmas-tree/index.html")));
+
+    const blockKitRaw = `payload=${encodeURIComponent(
+      JSON.stringify({
+        type: "block_actions",
+        user: { id: "U_SANDBOX_MEMBER", username: "sandbox-member" },
+        channel: { id: "C_APPROVALS" },
+        message: { ts: "1735000000.000200" },
+        response_url: "https://hooks.slack.com/actions/T1/B1/sig1",
+        actions: [
+          {
+            action_id: "approve_action",
+            value: JSON.stringify({
+              runId: "run-7",
+              action: "deploy_prod",
+              scopeRevision: "rev-abc",
+              decision: "approved",
+            }),
+          },
+        ],
+      }),
+    )}`;
+    const envelope = parseSlackInteractiveEnvelope(blockKitRaw);
+    assert.equal(envelope.payload.actorId, "U_SANDBOX_MEMBER");
+    assert.equal(envelope.payload.runId, "run-7");
+    assert.equal(envelope.responseUrl, "https://hooks.slack.com/actions/T1/B1/sig1");
+    assert.equal(envelope.channelId, "C_APPROVALS");
+    assert.equal(envelope.messageTs, "1735000000.000200");
+
+    const linear = createLinearConnector({
+      apiKey: "lin-test",
+      webhookSecret: "lin-wh-sec",
+    });
+    const commentEvent = JSON.stringify({
+      type: "Comment",
+      action: "create",
+      data: { id: "c-1", body: "ignored" },
+    });
+    const badSigComment = await linear.handleSignedWebhook({
+      rawBody: commentEvent,
+      signatureHeader: "bad-sig",
+      createRun: async () => {
+        throw new Error("must not run");
+      },
+    });
+    assert.equal(badSigComment.accepted, false);
+    assert.equal(badSigComment.reason, "invalid_signature");
+
+    const goodSigComment = await linear.handleSignedWebhook({
+      rawBody: commentEvent,
+      signatureHeader: computeHmacSha256Hex("lin-wh-sec", commentEvent),
+      createRun: async () => {
+        throw new Error("must not run");
+      },
+    });
+    assert.equal(goodSigComment.accepted, true);
+    assert.equal(goodSigComment.created, false);
+    assert.equal(goodSigComment.reason, "ignored_non_issue_event");
   });
 });
