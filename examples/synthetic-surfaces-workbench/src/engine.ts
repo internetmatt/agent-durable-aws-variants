@@ -6,6 +6,7 @@ import {
   assertVoiceMutationBlocked,
   computeHmacSha256Hex,
   computeSlackSignature,
+  verifyHmacSha256Hex,
   verifySlackSignature,
   type HarnessIntervention,
   type ToolTrajectorySpan,
@@ -17,9 +18,15 @@ import {
   InMemoryPiDurableStorage,
   PiDurableCheckpointStore,
   PiDurableReplayRunner,
-  parseSlackInteractivePayload,
+  createGitHubConnector,
+  createLinearConnector,
+  createSlackConnector,
+  parseSlackInteractiveEnvelope,
   resolveModelAdapterFromEnv,
+  type GitHubConnector,
+  type LinearConnector,
   type PiDurableEntry,
+  type SlackConnector,
 } from "@agent-durable/variant-10-pi-agent-durable-bridge";
 
 export type SurfaceId =
@@ -172,6 +179,28 @@ export interface WorkbenchSnapshot {
     provider: string;
     modelName: string;
   };
+  targetRepo: {
+    ownerRepo: string;
+    baseBranch: string;
+    filePath: string;
+  };
+  connectors: {
+    slack: {
+      mode: "live" | "synthetic";
+      channelConfigured: boolean;
+      allowlistCount: number;
+    };
+    linear: {
+      mode: "live" | "synthetic";
+      webhookConfigured: boolean;
+      triggerLabel: string;
+    };
+    github: {
+      mode: "live" | "synthetic";
+      ownerRepo: string;
+      draftOnly: true;
+    };
+  };
   approverAllowlist: string[];
   unreadNotifications: number;
   pendingApprovals: number;
@@ -193,6 +222,19 @@ export interface StartRunInput {
   prompt: string;
   sourceSurface?: SurfaceId;
   requireApproval?: boolean;
+  sourceContext?: {
+    linearIssueId?: string;
+    linearIssueUuid?: string;
+    linearIssueUrl?: string;
+  };
+}
+
+export interface SyntheticWorkbenchOptions {
+  useLiveModel?: boolean;
+  env?: NodeJS.ProcessEnv;
+  slackConnector?: SlackConnector;
+  linearConnector?: LinearConnector;
+  githubConnector?: GitHubConnector;
 }
 
 export interface DecideApprovalInput {
@@ -221,10 +263,21 @@ export type VoiceActionInput =
 
 const SYNTHETIC_SLACK_SECRET = "synthetic-slack-signing-secret-local-workbench";
 const SYNTHETIC_LINEAR_SECRET = "synthetic-linear-webhook-secret-local-workbench";
-const APPROVER_ALLOWLIST = ["ops-lead", "sec-reviewer"] as const;
+const DEFAULT_APPROVER_ALLOWLIST = ["ops-lead", "sec-reviewer"] as const;
 const APPROVAL_TRIGGER_RE = /\b(deploy|release|ship|publish|merge|rotate|delete|prod)\b/i;
 const VOICE_MUTATION_RE = /\b(deploy|approve|merge|ship|publish|delete|rotate)\b/i;
 const DEFAULT_TTL_SECONDS = 3600;
+
+function parseAllowlist(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) {
+    return [...DEFAULT_APPROVER_ALLOWLIST];
+  }
+  const items = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : [...DEFAULT_APPROVER_ALLOWLIST];
+}
 
 export class SyntheticWorkbenchEngine {
   private readonly slackGateway = new SlackApprovalGateway();
@@ -238,7 +291,18 @@ export class SyntheticWorkbenchEngine {
   private readonly slackMessages: SlackMessage[] = [];
   private readonly discordMessages: DiscordMessage[] = [];
   private readonly runs = new Map<string, WorkbenchRunRecord>();
-  private readonly runCallCounters = new Map<string, { modelCalls: number; requireApproval?: boolean }>();
+  private readonly runCallCounters = new Map<string, { modelCalls: number; requireApproval?: boolean; approvedBy?: string }>();
+  private readonly runMeta = new Map<
+    string,
+    {
+      slackChannelId?: string;
+      slackThreadTs?: string;
+      linearIssueId?: string;
+      linearIssueUuid?: string;
+      linearIssueUrl?: string;
+      draftPrUrl?: string;
+    }
+  >();
   private readonly mobilePushes: MobilePushItem[] = [];
   private readonly voiceTranscriptLog: VoiceTranscriptEntry[] = [];
   private readonly notifications: NotificationItem[] = [];
@@ -246,16 +310,73 @@ export class SyntheticWorkbenchEngine {
   private readonly memory: MemoryNote[] = [];
 
   private readonly liveModelLane: { provider: string; modelName: string; adapter: ModelAdapter } | null;
+  private readonly approverAllowlist: string[];
+  private readonly slackSigningSecret: string;
+  private readonly linearWebhookSecret: string;
+  private readonly linearTriggerLabel: string;
+  private readonly slackChannelId: string;
+  private readonly slackAlertChannelId: string;
+  private readonly targetRepo: { ownerRepo: string; baseBranch: string; filePath: string };
+  private readonly slackConnector: SlackConnector | null;
+  private readonly linearConnector: LinearConnector | null;
+  private readonly githubConnector: GitHubConnector | null;
   private blockedMutationCount = 0;
-  private syntheticEpochSeconds = Math.floor(Date.now() / 1000);
+  private syntheticTimeOffsetSeconds = 0;
   private runSeq = 0;
 
-  constructor(options: { useLiveModel?: boolean } = {}) {
-    const shouldUseLive = options.useLiveModel ?? process.env.USE_LIVE_MODEL === "1";
-    const resolved = shouldUseLive ? resolveModelAdapterFromEnv(process.env) : null;
+  constructor(options: SyntheticWorkbenchOptions = {}) {
+    const env = options.env ?? process.env;
+    const shouldUseLive = options.useLiveModel ?? env.USE_LIVE_MODEL === "1";
+    const resolved = shouldUseLive ? resolveModelAdapterFromEnv(env) : null;
     this.liveModelLane = resolved
       ? { provider: resolved.provider, modelName: resolved.modelName, adapter: resolved.adapter }
       : null;
+
+    this.approverAllowlist = parseAllowlist(env.SLACK_APPROVER_ALLOWLIST);
+    this.slackSigningSecret = env.SLACK_SIGNING_SECRET?.trim() || SYNTHETIC_SLACK_SECRET;
+    this.linearWebhookSecret = env.LINEAR_WEBHOOK_SECRET?.trim() || SYNTHETIC_LINEAR_SECRET;
+    this.linearTriggerLabel = env.LINEAR_TRIGGER_LABEL?.trim() || "factory-ready";
+    this.slackChannelId = env.SLACK_CHANNEL_ID?.trim() || "";
+    this.slackAlertChannelId = env.SLACK_ALERT_CHANNEL_ID?.trim() || this.slackChannelId;
+    this.targetRepo = {
+      ownerRepo: env.GITHUB_OWNER_REPO?.trim() || "internetmatt/pixelexhibit",
+      baseBranch: env.GITHUB_BASE_BRANCH?.trim() || "main",
+      filePath: env.GITHUB_TARGET_FILE?.trim() || "studies/christmas-tree/index.html",
+    };
+
+    const slackBotToken = env.SLACK_BOT_TOKEN?.trim();
+    this.slackConnector =
+      options.slackConnector ??
+      (slackBotToken && this.slackChannelId
+        ? createSlackConnector({
+            botToken: slackBotToken,
+            signingSecret: this.slackSigningSecret,
+            approverAllowlist: this.approverAllowlist,
+            defaultChannel: this.slackChannelId,
+            gateway: this.slackGateway,
+          })
+        : null);
+
+    const linearApiKey = env.LINEAR_API_KEY?.trim();
+    this.linearConnector =
+      options.linearConnector ??
+      (linearApiKey
+        ? createLinearConnector({
+            apiKey: linearApiKey,
+            webhookSecret: this.linearWebhookSecret,
+            coordinator: this.linearCoordinator,
+          })
+        : null);
+
+    const githubToken = env.GITHUB_TOKEN?.trim();
+    this.githubConnector =
+      options.githubConnector ??
+      (githubToken
+        ? createGitHubConnector({
+            token: githubToken,
+            ownerRepo: this.targetRepo.ownerRepo,
+          })
+        : null);
 
     this.voiceController = new LocalRealtimeVoiceController({
       preset: "conversational",
@@ -267,6 +388,10 @@ export class SyntheticWorkbenchEngine {
     });
 
     this.seedInitialState();
+  }
+
+  private currentEpochSeconds(): number {
+    return Math.floor(Date.now() / 1000) + this.syntheticTimeOffsetSeconds;
   }
 
   private nowIso(): string {
@@ -294,7 +419,7 @@ export class SyntheticWorkbenchEngine {
         channel: "ops-alerts",
         author: "Guardrails",
         role: "system",
-        text: "HMAC verification & allowlist enforcement active (allowed approvers: ops-lead, sec-reviewer).",
+        text: `HMAC verification & allowlist enforcement active (allowed approvers: ${this.approverAllowlist.join(", ")}). Target: ${this.targetRepo.ownerRepo} (${this.targetRepo.filePath}).`,
         createdAt: now,
         threadReplies: [],
       },
@@ -402,7 +527,25 @@ export class SyntheticWorkbenchEngine {
             provider: "deterministic-local",
             modelName: "strands-replay-sim-v1",
           },
-      approverAllowlist: [...APPROVER_ALLOWLIST],
+      targetRepo: { ...this.targetRepo },
+      connectors: {
+        slack: {
+          mode: this.slackConnector ? "live" : "synthetic",
+          channelConfigured: Boolean(this.slackChannelId),
+          allowlistCount: this.approverAllowlist.length,
+        },
+        linear: {
+          mode: this.linearConnector ? "live" : "synthetic",
+          webhookConfigured: this.linearWebhookSecret !== SYNTHETIC_LINEAR_SECRET,
+          triggerLabel: this.linearTriggerLabel,
+        },
+        github: {
+          mode: this.githubConnector ? "live" : "synthetic",
+          ownerRepo: this.targetRepo.ownerRepo,
+          draftOnly: true,
+        },
+      },
+      approverAllowlist: [...this.approverAllowlist],
       unreadNotifications: this.notifications.filter((n) => !n.read).length,
       pendingApprovals: runs.filter((r) => r.status === "awaiting_approval").length,
       slackMessages: this.slackMessages.map((m) => ({
@@ -502,10 +645,22 @@ export class SyntheticWorkbenchEngine {
     const workflow = createStrandsDurableWorkflow({
       model,
       tools: {
-        deploy_prod: async () => ({
-          deployed: true,
-          draftPrUrl: `https://git.example.test/org/sandbox-repo/pulls/${1500 + this.runSeq}`,
-        }),
+        deploy_prod: async () => {
+          const run = this.runs.get(runId);
+          const approvedBy = counters.approvedBy ?? "operator";
+          const draftPrUrl = run
+            ? await this.openOrReconcileDraftPr(run, approvedBy)
+            : `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+          const meta = this.runMeta.get(runId) ?? {};
+          meta.draftPrUrl = draftPrUrl;
+          this.runMeta.set(runId, meta);
+          return {
+            deployed: true,
+            draftPrUrl,
+            targetRepo: this.targetRepo.ownerRepo,
+            filePath: this.targetRepo.filePath,
+          };
+        },
       },
       interventions: [approvalGate],
       checkpointStore: this.checkpointStore,
@@ -601,6 +756,14 @@ export class SyntheticWorkbenchEngine {
 
     let record: WorkbenchRunRecord;
 
+    const meta = this.runMeta.get(runId) ?? {};
+    if (input.sourceContext) {
+      meta.linearIssueId = input.sourceContext.linearIssueId;
+      meta.linearIssueUuid = input.sourceContext.linearIssueUuid;
+      meta.linearIssueUrl = input.sourceContext.linearIssueUrl;
+    }
+    this.runMeta.set(runId, meta);
+
     if (outcome.status === "suspended" && pending) {
       this.slackGateway.createPendingApproval({
         runId,
@@ -608,7 +771,7 @@ export class SyntheticWorkbenchEngine {
         action: pending.action,
         packet: { prompt, scopeRevision: pending.scopeRevision },
         ttlSeconds: DEFAULT_TTL_SECONDS,
-        nowEpochSeconds: this.syntheticEpochSeconds,
+        nowEpochSeconds: this.currentEpochSeconds(),
       });
       const gatewayRecord = this.slackGateway.get(runId)!;
 
@@ -631,6 +794,31 @@ export class SyntheticWorkbenchEngine {
         updatedAt: now,
       };
       this.runs.set(runId, record);
+
+      if (this.slackConnector && this.slackChannelId) {
+        try {
+          const sent = await this.slackConnector.postApprovalCard({
+            runId,
+            traceId,
+            action: gatewayRecord.action,
+            prompt,
+            scopeRevision: gatewayRecord.scopeRevision,
+            channel: this.slackChannelId,
+            targetRepo: this.targetRepo.ownerRepo,
+            targetFile: this.targetRepo.filePath,
+            sourceUrl: meta.linearIssueUrl,
+            ttlSeconds: DEFAULT_TTL_SECONDS,
+            nowEpochSeconds: this.currentEpochSeconds(),
+          });
+          meta.slackChannelId = this.slackChannelId;
+          if (sent.ts) {
+            meta.slackThreadTs = sent.ts;
+          }
+          this.runMeta.set(runId, meta);
+        } catch (err) {
+          this.recordConnectorError("slack", `postApprovalCard(${runId})`, err);
+        }
+      }
 
       // Fan out to Slack, Discord, Mobile, Notifications, Email, and Voice
       this.slackMessages.push({
@@ -770,6 +958,230 @@ export class SyntheticWorkbenchEngine {
     return { ...record };
   }
 
+  private async openOrReconcileDraftPr(
+    run: WorkbenchRunRecord,
+    approvedBy: string,
+  ): Promise<string> {
+    if (!this.githubConnector) {
+      return `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+    }
+
+    const branch = `iggy/${run.traceId}`;
+    const existing = await this.githubConnector.findExistingPrByBranch(branch);
+    if (existing) {
+      return existing.url;
+    }
+
+    const sanitizedActor = approvedBy.replace(/[^A-Za-z0-9._-]/g, "");
+    const traceComment = `<!-- factory-trace: ${run.traceId} | run: ${run.runId} | approved-by: ${sanitizedActor} -->`;
+    await this.githubConnector.prepareDraftBranch({
+      branch,
+      base: this.targetRepo.baseBranch,
+      filePath: this.targetRepo.filePath,
+      commitMessage: `chore(factory): prepare draft change for ${run.runId} (${run.traceId})`,
+      transformContent: (existingContent) => {
+        if (existingContent.includes(run.traceId)) {
+          return existingContent;
+        }
+        const closingIdx = existingContent.lastIndexOf("</html>");
+        if (closingIdx >= 0) {
+          return `${existingContent.slice(0, closingIdx)}${traceComment}\n${existingContent.slice(closingIdx)}`;
+        }
+        return `${existingContent.trimEnd()}\n${traceComment}\n`;
+      },
+    });
+
+    const meta = this.runMeta.get(run.runId);
+    const pr = await this.githubConnector.openDraftPr({
+      branch,
+      base: this.targetRepo.baseBranch,
+      title: `[Draft] ${run.prompt.slice(0, 72)}`,
+      body: [
+        `Automated **draft-only** PR opened after signed Slack approval (ADR 0001).`,
+        "",
+        `- **Run:** \`${run.runId}\``,
+        `- **Trace:** \`${run.traceId}\``,
+        `- **Target:** \`${this.targetRepo.ownerRepo}\` (\`${this.targetRepo.filePath}\`)`,
+        `- **Approved by:** \`${approvedBy}\``,
+        meta?.linearIssueUrl ? `- **Linear:** ${meta.linearIssueUrl}` : "",
+        "",
+        "> Zero-merge invariant: automated connectors only open draft PRs; a human operator must review and merge.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+    return pr.url;
+  }
+
+  private recordConnectorError(connector: string, operation: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : "unknown_error";
+    const now = this.nowIso();
+    this.slackMessages.push({
+      id: this.nextId("slk"),
+      channel: "ops-alerts",
+      author: "Connector Monitor",
+      role: "system",
+      text: `${connector} error in ${operation}: ${message}`,
+      createdAt: now,
+      threadReplies: [],
+    });
+    this.pushNotification({
+      surface: "projecto-web",
+      severity: "warning",
+      title: `${connector} error (${operation})`,
+      body: message,
+    });
+  }
+
+  private async completeApprovalResume(input: {
+    run: WorkbenchRunRecord;
+    decision: "approved" | "rejected" | "revised";
+    actorId: string;
+    surface: SurfaceId;
+    note?: string;
+  }): Promise<void> {
+    const { run, decision, actorId, surface, note } = input;
+    const now = this.nowIso();
+    const counters = this.runCallCounters.get(run.runId)!;
+    const priorModelCalls = counters.modelCalls;
+    counters.approvedBy = actorId;
+
+    await this.replayRunner.deliverCallback(run.sessionId, run.callbackId!, {
+      approved: decision === "approved",
+      decision,
+      decidedBy: actorId,
+      scopeRevision: `rev-${run.runId}`,
+      note,
+    });
+
+    const { workflow } = this.buildWorkflowForRun(run.runId);
+    const resumed = await this.replayRunner.invoke(run.sessionId, workflow, {
+      traceId: run.traceId,
+      sessionId: run.sessionId,
+      tenantId: "workbench",
+      turn: 1,
+      prompt: run.prompt,
+    });
+
+    const commitLog = this.storage.list(run.sessionId);
+    const step1Replayed = commitLog.some((e) => e.kind === "step" && e.name === "model-iter-1");
+
+    run.modelCalls = counters.modelCalls;
+    run.replayedSteps = step1Replayed ? run.replayedSteps + 1 : run.replayedSteps;
+    run.commitLog = commitLog;
+    run.updatedAt = now;
+
+    if (resumed.status === "completed") {
+      run.status =
+        decision === "revised"
+          ? "revised"
+          : resumed.result.status === "completed"
+            ? "approved"
+            : "rejected";
+      run.output = resumed.result.output;
+      run.reason = resumed.result.reason;
+      run.revisionsHandled = resumed.result.revisionsHandled;
+      run.trajectory = resumed.result.trajectory;
+
+      if (decision === "approved") {
+        run.draftPrUrl =
+          this.runMeta.get(run.runId)?.draftPrUrl ??
+          `https://git.example.test/${this.targetRepo.ownerRepo}/pulls/${1500 + this.runSeq}`;
+      }
+    }
+
+    this.syncCardsStatus(run.runId, decision, actorId, note);
+
+    const cardMsg = this.slackMessages.find((m) => m.approvalCard?.runId === run.runId);
+    const replyText =
+      decision === "approved"
+        ? `Approved by ${actorId} via ${surface}. Replayed step 1 at $0 (modelCalls: ${priorModelCalls} -> ${run.modelCalls}). Draft PR: ${run.draftPrUrl}`
+        : decision === "revised"
+          ? `Revision requested by ${actorId} via ${surface}: "${note ?? "Switch to canary rollout"}". Agent self-healed on next turn.`
+          : `Rejected by ${actorId} via ${surface}. Tool execution halted cleanly.`;
+    cardMsg?.threadReplies.push({
+      id: this.nextId("thr"),
+      author: "Iggy Bot",
+      text: replyText,
+      createdAt: now,
+    });
+
+    this.discordMessages.push({
+      id: this.nextId("dsc"),
+      channel: decision === "approved" ? "deployments" : "agent-ops",
+      author: "Projecto Relay",
+      text: `${run.runId} ${decision} by ${actorId} (via ${surface})`,
+      createdAt: now,
+    });
+
+    if (decision === "approved") {
+      this.emails.unshift({
+        id: this.nextId("eml"),
+        to: "operator@example.test",
+        from: "factory@projecto.local",
+        subject: `[Draft PR Opened] ${run.runId} ready for review`,
+        category: "pr",
+        preview: `${run.draftPrUrl} — zero-merge invariant enforced`,
+        body: [
+          `Run ${run.runId} resumed cleanly after signed approval from ${actorId} (${surface}).`,
+          `• Durable replay: model-iter-1 replayed from write-ahead log (total model calls: ${run.modelCalls})`,
+          `• Target: ${this.targetRepo.ownerRepo} (${this.targetRepo.filePath})`,
+          `• Draft PR: ${run.draftPrUrl}`,
+          "• Note: Automated merge is disabled — human operator merges manually.",
+        ].join("\n"),
+        read: false,
+        createdAt: now,
+        runId: run.runId,
+        status: "approved",
+      });
+    }
+
+    const meta = this.runMeta.get(run.runId);
+    if (this.slackConnector && (meta?.slackChannelId || this.slackChannelId)) {
+      try {
+        await this.slackConnector.postMessage(
+          meta?.slackChannelId ?? this.slackChannelId,
+          replyText,
+          meta?.slackThreadTs,
+        );
+      } catch (err) {
+        this.recordConnectorError("slack", `postMessage(${run.runId})`, err);
+      }
+    }
+
+    if (decision === "approved" && run.draftPrUrl && meta?.linearIssueId && this.linearConnector) {
+      const linearConn = this.linearConnector;
+      const targetIssueId = meta.linearIssueUuid ?? meta.linearIssueId;
+      try {
+        await this.linearCoordinator.notifyDraftPrOpened({
+          issueId: meta.linearIssueId,
+          prUrl: run.draftPrUrl,
+          traceId: run.traceId,
+          postLinearComment: async (_id, body) => {
+            await linearConn.postComment(targetIssueId, body);
+          },
+        });
+      } catch (err) {
+        this.recordConnectorError("linear", `notifyDraftPrOpened(${meta.linearIssueId})`, err);
+      }
+    }
+
+    this.pushNotification({
+      surface,
+      severity:
+        decision === "approved"
+          ? "success"
+          : decision === "revised"
+            ? "warning"
+            : "info",
+      title: `${run.runId} ${decision} (${actorId})`,
+      body: replyText,
+      runId: run.runId,
+    });
+
+    this.emit();
+  }
+
   async decideApproval(input: DecideApprovalInput): Promise<{
     accepted: boolean;
     reason?: string;
@@ -777,13 +1189,13 @@ export class SyntheticWorkbenchEngine {
   }> {
     const run = this.runs.get(input.runId);
     const gatewayRec = this.slackGateway.get(input.runId);
-    const now = this.nowIso();
     const surface: SurfaceId = input.sourceSurface ?? "slack";
 
     if (!run || !gatewayRec) {
       return { accepted: false, reason: "run_not_found" };
     }
 
+    const nowEpoch = this.currentEpochSeconds();
     const payload = {
       runId: input.runId,
       actorId: input.actorId,
@@ -793,34 +1205,34 @@ export class SyntheticWorkbenchEngine {
       deliveryId: this.nextId("dlv"),
     };
     const rawBody = JSON.stringify(payload);
-    const validSig = computeSlackSignature(SYNTHETIC_SLACK_SECRET, this.syntheticEpochSeconds, rawBody);
+    const validSig = computeSlackSignature(this.slackSigningSecret, nowEpoch, rawBody);
     const signatureHeader = input.tamperSignature ? "v0=deadbeef0000forged" : validSig;
 
     if (input.decision === "revised") {
       const sigCheck = verifySlackSignature({
-        signingSecret: SYNTHETIC_SLACK_SECRET,
-        timestampSeconds: this.syntheticEpochSeconds,
+        signingSecret: this.slackSigningSecret,
+        timestampSeconds: nowEpoch,
         rawBody,
         signatureHeader,
-        nowEpochSeconds: this.syntheticEpochSeconds,
+        nowEpochSeconds: nowEpoch,
       });
       if (!sigCheck.ok) {
         this.recordSecurityRejection(input.runId, input.actorId, surface, sigCheck.reason);
         return { accepted: false, reason: sigCheck.reason, run: { ...run } };
       }
-      if (!APPROVER_ALLOWLIST.includes(input.actorId as (typeof APPROVER_ALLOWLIST)[number])) {
+      if (!this.approverAllowlist.includes(input.actorId)) {
         this.recordSecurityRejection(input.runId, input.actorId, surface, "approver_not_allowed");
         return { accepted: false, reason: "approver_not_allowed", run: { ...run } };
       }
     } else {
       const outcome = this.slackGateway.handleSignedSlackAction({
-        signingSecret: SYNTHETIC_SLACK_SECRET,
-        approverAllowlist: APPROVER_ALLOWLIST,
-        timestampSeconds: this.syntheticEpochSeconds,
+        signingSecret: this.slackSigningSecret,
+        approverAllowlist: this.approverAllowlist,
+        timestampSeconds: nowEpoch,
         rawBody,
         signatureHeader,
         payload,
-        nowEpochSeconds: this.syntheticEpochSeconds,
+        nowEpochSeconds: nowEpoch,
       });
       if (!outcome.accepted) {
         this.recordSecurityRejection(
@@ -833,111 +1245,13 @@ export class SyntheticWorkbenchEngine {
       }
     }
 
-    // Deliver callback into durable replay runner and resume workflow
-    const priorModelCalls = this.runCallCounters.get(run.runId)!.modelCalls;
-    await this.replayRunner.deliverCallback(run.sessionId, run.callbackId!, {
-      approved: input.decision === "approved",
+    await this.completeApprovalResume({
+      run,
       decision: input.decision,
-      decidedBy: input.actorId,
-      scopeRevision: `rev-${run.runId}`,
+      actorId: input.actorId,
+      surface,
       note: input.note,
     });
-
-    const { workflow } = this.buildWorkflowForRun(run.runId);
-    const resumed = await this.replayRunner.invoke(run.sessionId, workflow, {
-      traceId: run.traceId,
-      sessionId: run.sessionId,
-      tenantId: "workbench",
-      turn: 1,
-      prompt: run.prompt,
-    });
-
-    const updatedCounters = this.runCallCounters.get(run.runId)!;
-    const commitLog = this.storage.list(run.sessionId);
-    const step1Replayed = commitLog.some((e) => e.kind === "step" && e.name === "model-iter-1");
-
-    run.modelCalls = updatedCounters.modelCalls;
-    run.replayedSteps = step1Replayed ? run.replayedSteps + 1 : run.replayedSteps;
-    run.commitLog = commitLog;
-    run.updatedAt = now;
-
-    if (resumed.status === "completed") {
-      run.status =
-        input.decision === "revised"
-          ? "revised"
-          : resumed.result.status === "completed"
-            ? "approved"
-            : "rejected";
-      run.output = resumed.result.output;
-      run.reason = resumed.result.reason;
-      run.revisionsHandled = resumed.result.revisionsHandled;
-      run.trajectory = resumed.result.trajectory;
-
-      if (input.decision === "approved") {
-        run.draftPrUrl = `https://git.example.test/org/sandbox-repo/pulls/${1500 + this.runSeq}`;
-      }
-    }
-
-    this.syncCardsStatus(run.runId, input.decision, input.actorId, input.note);
-
-    // Add Slack thread reply & Discord follow-up
-    const cardMsg = this.slackMessages.find((m) => m.approvalCard?.runId === run.runId);
-    const replyText =
-      input.decision === "approved"
-        ? `Approved by ${input.actorId} via ${surface}. Replayed step 1 at $0 (modelCalls: ${priorModelCalls} -> ${run.modelCalls}). Draft PR: ${run.draftPrUrl}`
-        : input.decision === "revised"
-          ? `Revision requested by ${input.actorId} via ${surface}: "${input.note ?? "Switch to canary rollout"}". Agent self-healed on next turn.`
-          : `Rejected by ${input.actorId} via ${surface}. Tool execution halted cleanly.`;
-    cardMsg?.threadReplies.push({
-      id: this.nextId("thr"),
-      author: "Iggy Bot",
-      text: replyText,
-      createdAt: now,
-    });
-
-    this.discordMessages.push({
-      id: this.nextId("dsc"),
-      channel: input.decision === "approved" ? "deployments" : "agent-ops",
-      author: "Projecto Relay",
-      text: `${run.runId} ${input.decision} by ${input.actorId} (via ${surface})`,
-      createdAt: now,
-    });
-
-    if (input.decision === "approved") {
-      this.emails.unshift({
-        id: this.nextId("eml"),
-        to: "operator@example.test",
-        from: "factory@projecto.local",
-        subject: `[Draft PR Opened] ${run.runId} ready for review`,
-        category: "pr",
-        preview: `${run.draftPrUrl} — zero-merge invariant enforced`,
-        body: [
-          `Run ${run.runId} resumed cleanly after signed approval from ${input.actorId} (${surface}).`,
-          `• Durable replay: model-iter-1 replayed from write-ahead log (total model calls: ${run.modelCalls})`,
-          `• Draft PR: ${run.draftPrUrl}`,
-          "• Note: Automated merge is disabled — human operator merges in CLI or /sdlc.",
-        ].join("\n"),
-        read: false,
-        createdAt: now,
-        runId: run.runId,
-        status: "approved",
-      });
-    }
-
-    this.pushNotification({
-      surface,
-      severity:
-        input.decision === "approved"
-          ? "success"
-          : input.decision === "revised"
-            ? "warning"
-            : "info",
-      title: `${run.runId} ${input.decision} (${input.actorId})`,
-      body: replyText,
-      runId: run.runId,
-    });
-
-    this.emit();
     return { accepted: true, run: { ...run } };
   }
 
@@ -1044,10 +1358,20 @@ export class SyntheticWorkbenchEngine {
     signatureHeader: string | undefined;
     signingSecret?: string;
     nowEpochSeconds?: number;
-  }): Promise<{ accepted: boolean; reason?: string; run?: WorkbenchRunRecord }> {
-    const signingSecret = input.signingSecret ?? process.env.SLACK_SIGNING_SECRET ?? SYNTHETIC_SLACK_SECRET;
-    const nowEpoch = input.nowEpochSeconds ?? this.syntheticEpochSeconds;
-    const payload = parseSlackInteractivePayload(input.rawBody);
+  }): Promise<{
+    accepted: boolean;
+    signatureValid: boolean;
+    reason?: string;
+    actorId?: string;
+    runId?: string;
+    responseUrl?: string;
+    ephemeralText?: string;
+    run?: WorkbenchRunRecord;
+  }> {
+    const signingSecret = input.signingSecret ?? this.slackSigningSecret;
+    const nowEpoch = input.nowEpochSeconds ?? Math.floor(Date.now() / 1000);
+    const envelope = parseSlackInteractiveEnvelope(input.rawBody);
+    const { payload } = envelope;
     const run = this.runs.get(payload.runId);
     const surface: SurfaceId = "slack";
 
@@ -1060,15 +1384,37 @@ export class SyntheticWorkbenchEngine {
     });
     if (!sigCheck.ok) {
       this.recordSecurityRejection(payload.runId || "unknown", payload.actorId || "unknown", surface, sigCheck.reason);
-      return { accepted: false, reason: sigCheck.reason, ...(run ? { run: { ...run } } : {}) };
+      return {
+        accepted: false,
+        signatureValid: false,
+        reason: sigCheck.reason,
+        actorId: payload.actorId,
+        runId: payload.runId,
+        ...(run ? { run: { ...run } } : {}),
+      };
     }
     if (!run) {
-      return { accepted: false, reason: "run_not_found" };
+      return {
+        accepted: false,
+        signatureValid: true,
+        reason: "run_not_found",
+        actorId: payload.actorId,
+        runId: payload.runId,
+        responseUrl: envelope.responseUrl,
+        ephemeralText: `Run \`${payload.runId}\` was not found in the active workbench session.`,
+      };
+    }
+
+    if (envelope.channelId || envelope.messageTs) {
+      const meta = this.runMeta.get(run.runId) ?? {};
+      if (envelope.channelId) meta.slackChannelId = envelope.channelId;
+      if (envelope.messageTs) meta.slackThreadTs = envelope.messageTs;
+      this.runMeta.set(run.runId, meta);
     }
 
     const outcome = this.slackGateway.handleSignedSlackAction({
       signingSecret,
-      approverAllowlist: APPROVER_ALLOWLIST,
+      approverAllowlist: this.approverAllowlist,
       timestampSeconds: input.timestampSeconds,
       rawBody: input.rawBody,
       signatureHeader: input.signatureHeader,
@@ -1076,50 +1422,70 @@ export class SyntheticWorkbenchEngine {
       nowEpochSeconds: nowEpoch,
     });
     if (!outcome.accepted) {
-      this.recordSecurityRejection(
-        payload.runId,
-        payload.actorId,
-        surface,
-        outcome.reason ?? "rejected_by_gateway",
-      );
-      return { accepted: false, reason: outcome.reason, run: { ...run } };
+      const reason = outcome.reason ?? "rejected_by_gateway";
+      this.recordSecurityRejection(payload.runId, payload.actorId, surface, reason);
+      if (this.slackConnector && (envelope.channelId || this.slackAlertChannelId)) {
+        try {
+          await this.slackConnector.postMessage(
+            envelope.channelId ?? this.slackAlertChannelId,
+            `BLOCKED approval on \`${payload.runId}\` from <@${payload.actorId}>: \`${reason}\` (run remains \`awaiting_approval\`).`,
+            envelope.messageTs,
+          );
+        } catch (err) {
+          this.recordConnectorError("slack", `postRejectionAlert(${payload.runId})`, err);
+        }
+      }
+      return {
+        accepted: false,
+        signatureValid: true,
+        reason,
+        actorId: payload.actorId,
+        runId: payload.runId,
+        responseUrl: envelope.responseUrl,
+        ephemeralText: `Blocked (\`${reason}\`): <@${payload.actorId}> is not permitted to approve \`${payload.runId}\`. Run remains \`awaiting_approval\`.`,
+        run: { ...run },
+      };
     }
 
     if (outcome.shouldTriggerWork || payload.decision === "rejected") {
-      await this.replayRunner.deliverCallback(run.sessionId, run.callbackId!, {
-        approved: payload.decision === "approved",
-        decision: payload.decision,
-        decidedBy: payload.actorId,
-        scopeRevision: `rev-${run.runId}`,
-      });
-      const { workflow } = this.buildWorkflowForRun(run.runId);
-      const resumed = await this.replayRunner.invoke(run.sessionId, workflow, {
-        traceId: run.traceId,
-        sessionId: run.sessionId,
-        tenantId: "workbench",
-        turn: 1,
-        prompt: run.prompt,
-      });
-      const updatedCounters = this.runCallCounters.get(run.runId)!;
-      const commitLog = this.storage.list(run.sessionId);
-      run.modelCalls = updatedCounters.modelCalls;
-      run.replayedSteps += commitLog.some((e) => e.kind === "step" && e.name === "model-iter-1") ? 1 : 0;
-      run.commitLog = commitLog;
-      run.updatedAt = this.nowIso();
-      if (resumed.status === "completed") {
-        run.status = resumed.result.status === "completed" ? "approved" : "rejected";
-        run.output = resumed.result.output;
-        run.reason = resumed.result.reason;
-        run.trajectory = resumed.result.trajectory;
-        if (payload.decision === "approved") {
-          run.draftPrUrl = `https://git.example.test/org/sandbox-repo/pulls/${1500 + this.runSeq}`;
-        }
+      const resumeWork = () =>
+        this.completeApprovalResume({
+          run,
+          decision: payload.decision,
+          actorId: payload.actorId,
+          surface,
+        });
+
+      if (envelope.responseUrl) {
+        // Real Slack interactive requests require an HTTP 200 ACK within 3 seconds.
+        void resumeWork().catch((err) => {
+          this.recordConnectorError("workbench", `asyncResume(${run.runId})`, err);
+          this.emit();
+        });
+        return {
+          accepted: true,
+          signatureValid: true,
+          actorId: payload.actorId,
+          runId: payload.runId,
+          responseUrl: envelope.responseUrl,
+          ephemeralText:
+            payload.decision === "approved"
+              ? `Approved \`${run.runId}\` by <@${payload.actorId}> — resuming durable run and opening Draft PR on \`${this.targetRepo.ownerRepo}\`.`
+              : `Rejected \`${run.runId}\` by <@${payload.actorId}> — halting execution cleanly.`,
+          run: { ...run },
+        };
       }
-      this.syncCardsStatus(run.runId, payload.decision, payload.actorId);
-      this.emit();
+
+      await resumeWork();
     }
 
-    return { accepted: true, run: { ...run } };
+    return {
+      accepted: true,
+      signatureValid: true,
+      actorId: payload.actorId,
+      runId: payload.runId,
+      run: { ...run },
+    };
   }
 
   /**
@@ -1131,13 +1497,27 @@ export class SyntheticWorkbenchEngine {
     webhookSecret?: string;
   }): Promise<{
     accepted: boolean;
+    signatureValid: boolean;
     created: boolean;
     duplicate: boolean;
     run?: WorkbenchRunRecord;
     reason?: string;
   }> {
-    const secret = input.webhookSecret ?? process.env.LINEAR_WEBHOOK_SECRET ?? SYNTHETIC_LINEAR_SECRET;
+    const secret = input.webhookSecret ?? this.linearWebhookSecret;
+    if (!verifyHmacSha256Hex(secret, input.rawBody, input.signatureHeader)) {
+      return {
+        accepted: false,
+        signatureValid: false,
+        created: false,
+        duplicate: false,
+        reason: "invalid_signature",
+      };
+    }
+
     const parsed = JSON.parse(input.rawBody || "{}") as {
+      type?: string;
+      action?: string;
+      url?: string;
       issueId?: string;
       issueUrl?: string;
       title?: string;
@@ -1150,8 +1530,32 @@ export class SyntheticWorkbenchEngine {
         labels?: Array<{ name?: string } | string>;
       };
     };
+    if (parsed.type && parsed.type !== "Issue") {
+      return {
+        accepted: true,
+        signatureValid: true,
+        created: false,
+        duplicate: false,
+        reason: "ignored_non_issue_event",
+      };
+    }
+    if (parsed.action === "remove") {
+      return {
+        accepted: true,
+        signatureValid: true,
+        created: false,
+        duplicate: false,
+        reason: "ignored_issue_removed",
+      };
+    }
+
+    const issueUuid = parsed.data?.id;
     const issueId = parsed.issueId ?? parsed.data?.identifier ?? parsed.data?.id ?? "LIN-WEBHOOK";
-    const issueUrl = parsed.issueUrl ?? parsed.data?.url ?? `https://linear.app/projecto/issue/${issueId}`;
+    const issueUrl =
+      parsed.issueUrl ??
+      parsed.data?.url ??
+      parsed.url ??
+      `https://linear.app/projecto/issue/${issueId}`;
     const title = parsed.title ?? parsed.data?.title ?? "Linear factory request";
     const labels = Array.isArray(parsed.labels)
       ? parsed.labels
@@ -1165,12 +1569,17 @@ export class SyntheticWorkbenchEngine {
       rawBody: input.rawBody,
       signatureHeader: input.signatureHeader,
       event: { issueId, issueUrl, title, labels },
-      triggerLabel: "factory-ready",
+      triggerLabel: this.linearTriggerLabel,
       createRun: async ({ title: issueTitle }) => {
         createdRun = await this.startRun({
           prompt: `[Linear ${issueId}] ${issueTitle}`,
           sourceSurface: "projecto-web",
           requireApproval: true,
+          sourceContext: {
+            linearIssueId: issueId,
+            linearIssueUuid: issueUuid,
+            linearIssueUrl: issueUrl,
+          },
         });
         return {
           runId: createdRun.runId,
@@ -1180,7 +1589,7 @@ export class SyntheticWorkbenchEngine {
           slackApprovalUrl: `https://slack.local/archives/approvals/${createdRun.runId}`,
         };
       },
-      postLinearComment: (id, body) => {
+      postLinearComment: async (id, body) => {
         this.slackMessages.push({
           id: this.nextId("slk"),
           channel: "eng-factory",
@@ -1190,11 +1599,19 @@ export class SyntheticWorkbenchEngine {
           createdAt: this.nowIso(),
           threadReplies: [],
         });
+        if (this.linearConnector) {
+          try {
+            await this.linearConnector.postComment(issueUuid ?? id, body);
+          } catch (err) {
+            this.recordConnectorError("linear", `postComment(${id})`, err);
+          }
+        }
       },
     });
     this.emit();
     return {
       accepted: outcome.accepted,
+      signatureValid: true,
       created: outcome.created,
       duplicate: outcome.duplicate,
       run: createdRun ?? (outcome.run ? this.runs.get(outcome.run.runId) : undefined),
@@ -1203,9 +1620,9 @@ export class SyntheticWorkbenchEngine {
   }
 
   async sweepExpiredApprovals(): Promise<{ expiredIds: string[] }> {
-    this.syntheticEpochSeconds += DEFAULT_TTL_SECONDS + 60;
+    this.syntheticTimeOffsetSeconds += DEFAULT_TTL_SECONDS + 60;
     const expiredIds = await this.slackGateway.sweepExpiredApprovals(
-      this.syntheticEpochSeconds,
+      this.currentEpochSeconds(),
       (ev) => {
         const now = this.nowIso();
         const run = this.runs.get(ev.runId);
@@ -1347,6 +1764,19 @@ export class SyntheticWorkbenchEngine {
               body: `"${text}" has authority=spoken_untrusted. Sent handoff card to Slack #approvals and Mobile.`,
               runId: pendingRun?.runId,
             });
+            if (this.slackConnector && this.slackChannelId) {
+              const pendingMeta = pendingRun ? this.runMeta.get(pendingRun.runId) : undefined;
+              void this.slackConnector
+                .postMessage(
+                  pendingMeta?.slackChannelId ?? this.slackChannelId,
+                  `Voice requested handoff for ${handoffTarget} ("${text}"). Spoken turns carry zero authority (ADR 0001) — tap Approve on the card above.`,
+                  pendingMeta?.slackThreadTs,
+                )
+                .catch((err) => {
+                  this.recordConnectorError("slack", "voiceHandoff", err);
+                  this.emit();
+                });
+            }
           }
         }
 
