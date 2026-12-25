@@ -183,7 +183,8 @@ export function createWorkbenchServer(options: { engine?: SyntheticWorkbenchEngi
 
       sendJson(res, 404, { error: "not_found" });
     } catch (err) {
-      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      console.error("Workbench request error:", err instanceof Error ? err.message : "unknown");
+      sendJson(res, 400, { error: "bad_request" });
     }
   });
 
