@@ -1,0 +1,44 @@
+# Portable LiteLLM Proxy + Langfuse OTel template (metadata-only, zero duplicate spans).
+#
+# Required environment variables (supply via your secret manager, never commit values):
+#   UPSTREAM_GATEWAY_URL          Base URL ending in /v1 of your local or work OpenAI-compatible gateway
+#   UPSTREAM_GATEWAY_API_KEY      Bearer token for UPSTREAM_GATEWAY_URL
+#   LANGFUSE_OTEL_HOST            Base URL of your Langfuse v3 instance (e.g. https://langfuse.example.com)
+#   LANGFUSE_PUBLIC_KEY           Langfuse project public key (use a dedicated project for lab/proxy runs)
+#   LANGFUSE_SECRET_KEY           Langfuse project secret key
+#
+# Required privacy & span-scope env vars for `langfuse_otel`:
+#   OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
+#   LITELLM_OTEL_LANGFUSE_SPAN_SCOPE=llm_only
+#
+# Duplicate-trace guard:
+#   Leave `forward_client_headers_to_llm_api` disabled (default: false) so inbound
+#   `traceparent` / custom trace headers are NOT forwarded to an OTLP-instrumented
+#   upstream gateway. LiteLLM exports each call once to Langfuse using the request's
+#   `metadata.trace_id`, `session_id`, `tenant_id`, and `tags`.
+#   If Langfuse uses an internal/private CA, mount it and set SSL_CERT_FILE / REQUESTS_CA_BUNDLE.
+
+model_list:
+  - model_name: local-default
+    litellm_params:
+      model: openai/default
+      api_base: os.environ/UPSTREAM_GATEWAY_URL
+      api_key: os.environ/UPSTREAM_GATEWAY_API_KEY
+
+  - model_name: cloud-fast
+    litellm_params:
+      model: openai/openrouter/google/gemini-2.5-flash
+      api_base: os.environ/UPSTREAM_GATEWAY_URL
+      api_key: os.environ/UPSTREAM_GATEWAY_API_KEY
+
+  - model_name: cloud-sonnet
+    litellm_params:
+      model: openai/openrouter/anthropic/claude-sonnet-4
+      api_base: os.environ/UPSTREAM_GATEWAY_URL
+      api_key: os.environ/UPSTREAM_GATEWAY_API_KEY
+
+litellm_settings:
+  callbacks: ["langfuse_otel"]
+  turn_off_message_logging: true
+  redact_messages_in_exceptions: true
+  drop_params: true

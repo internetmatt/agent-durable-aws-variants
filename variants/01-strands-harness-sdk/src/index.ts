@@ -320,6 +320,7 @@ export {
   createAnthropicModelAdapter,
   createGeminiModelAdapter,
   createOpenAICompatModelAdapter,
+  formatW3cTraceparent,
   type ProviderFetch,
   type ToolSpec,
 } from "./providers.js";

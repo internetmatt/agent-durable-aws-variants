@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { ChatMessage, ToolCallRequest } from "@agent-durable/contracts";
+import type { ChatMessage, HarnessTurnContext, ToolCallRequest } from "@agent-durable/contracts";
 import type { ModelAdapter, ModelTurnOutput } from "./index.js";
 
 export type ProviderFetch = (
@@ -190,21 +190,64 @@ export function createAnthropicModelAdapter(options: {
 }
 
 /**
- * OpenAI-compatible ModelAdapter for local gateways (e.g. Projecto local inference / vLLM).
+ * Derives a deterministic W3C `traceparent` header (`00-<32-hex>-<16-hex>-01`)
+ * from a harness trace ID and span seed so OTel-aware gateways can correlate
+ * and nest LLM generation spans under the caller's trace.
+ */
+export function formatW3cTraceparent(traceId: string, spanSeed: string): string {
+  const compact = (traceId ?? "").replace(/-/g, "").toLowerCase();
+  const traceHex =
+    /^[0-9a-f]{32}$/.test(compact) && !/^0+$/.test(compact)
+      ? compact
+      : crypto
+          .createHash("sha256")
+          .update(traceId || "default-trace")
+          .digest("hex")
+          .slice(0, 32);
+  const rawSpanHex = crypto
+    .createHash("sha256")
+    .update(spanSeed || "default-span")
+    .digest("hex")
+    .slice(0, 16);
+  const spanHex = /^0+$/.test(rawSpanHex) ? "0000000000000001" : rawSpanHex;
+  return `00-${traceHex}-${spanHex}-01`;
+}
+
+function normalizeChatCompletionsEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) return trimmed;
+  if (trimmed.endsWith("/v1")) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
+
+/**
+ * OpenAI-compatible ModelAdapter for local gateways (e.g. local inference gateway / vLLM).
  */
 export function createOpenAICompatModelAdapter(options: {
   baseUrl: string;
   model: string;
   apiKey?: string;
+  extraHeaders?: Record<string, string>;
+  propagateTraceparent?: boolean;
   fetchImpl?: ProviderFetch;
 }): ModelAdapter {
-  const baseUrl = options.baseUrl.replace(/\/+$/, "");
+  const endpoint = normalizeChatCompletionsEndpoint(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as ProviderFetch);
 
-  return async (messages: ChatMessage[]): Promise<ModelTurnOutput> => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+  return async (messages: ChatMessage[], ctx?: HarnessTurnContext): Promise<ModelTurnOutput> => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(options.extraHeaders ?? {}),
+    };
     if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`;
-    const res = await fetchImpl(`${baseUrl}/v1/chat/completions`, {
+    const hasTraceparent = Object.keys(headers).some((k) => k.toLowerCase() === "traceparent");
+    if (options.propagateTraceparent !== false && ctx?.traceId && !hasTraceparent) {
+      headers.traceparent = formatW3cTraceparent(
+        ctx.traceId,
+        `${ctx.sessionId}:${ctx.turn}:${options.model}`,
+      );
+    }
+    const res = await fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({

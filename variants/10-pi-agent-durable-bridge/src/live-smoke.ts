@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { createStrandsDurableWorkflow } from "@agent-durable/variant-07-strands-lambda-durable";
 import {
+  formatW3cTraceparent,
   resolveModelAdapterFromEnv,
   type CreditProviderName,
 } from "./gateway-adapters.js";
@@ -11,11 +12,14 @@ import {
   PiDurableReplayRunner,
 } from "./pi-durable-adapter.js";
 
-function parseCliArgs(argv: string[]): { provider?: CreditProviderName; prompt: string } {
+export function parseCliArgs(argv: string[]): { provider?: CreditProviderName; prompt: string } {
   let provider: CreditProviderName | undefined;
   const promptParts: string[] = [];
 
   for (const arg of argv) {
+    if (arg === "--") {
+      continue;
+    }
     if (arg.startsWith("--provider=")) {
       const value = arg.slice("--provider=".length).trim().toLowerCase();
       if (
@@ -113,8 +117,9 @@ async function main(): Promise<void> {
   });
 
   const sessionId = `pi-smoke-${Date.now()}`;
+  const traceId = `trace-${sessionId}`;
   const result = await runner.invoke(sessionId, workflow, {
-    traceId: `trace-${sessionId}`,
+    traceId,
     sessionId,
     tenantId: "local-smoke",
     turn: 1,
@@ -127,6 +132,8 @@ async function main(): Promise<void> {
       {
         provider: resolved.provider,
         model: resolved.modelName,
+        traceId,
+        w3cTraceparent: formatW3cTraceparent(traceId, `${sessionId}:1:${resolved.modelName}`),
         status: result.status,
         output: result.status === "completed" ? result.result.output : undefined,
         tokensUsed: latestCheckpoint?.payload.tokensUsed ?? 0,

@@ -8,10 +8,12 @@ import {
   createColabModelAdapter,
   createLiteLLMModelAdapter,
   createOpenRouterModelAdapter,
+  formatW3cTraceparent,
   normalizeChatCompletionsUrl,
   resolveModelAdapterFromEnv,
   type GatewayFetch,
 } from "../src/index.js";
+import { parseCliArgs } from "../src/live-smoke.js";
 
 function makeCtx(overrides: Partial<HarnessTurnContext> = {}): HarnessTurnContext {
   return {
@@ -98,6 +100,11 @@ describe("Variant 10: Gateway, Credit Lanes & AgentCore Adapters", () => {
 
     assert.equal(capturedUrl, "http://litellm.internal:4000/v1/chat/completions");
     assert.equal(capturedHeaders.Authorization, "Bearer fake-litellm-key");
+    assert.match(capturedHeaders.traceparent ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    assert.equal(
+      capturedHeaders.traceparent,
+      formatW3cTraceparent("trace-gw-001", "sess-gw-001:1:gpt-4o-mini"),
+    );
     assert.deepEqual(capturedBody.metadata, {
       trace_id: "trace-gw-001",
       session_id: "sess-gw-001",
@@ -170,6 +177,54 @@ describe("Variant 10: Gateway, Credit Lanes & AgentCore Adapters", () => {
     assert.equal(seen[1]?.url, "https://demo-tunnel.ngrok-free.app/v1/chat/completions");
     assert.equal(seen[1]?.headers["ngrok-skip-browser-warning"], "true");
     assert.equal(seen[1]?.headers.Authorization, "Bearer colab-bearer");
+  });
+
+  it("LiteLLM adapter lets callers override traceparent or disable propagation", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const fetchImpl: GatewayFetch = async (_url, init) => {
+      seenHeaders.push(init?.headers ?? {});
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: "ok" } }], usage: { total_tokens: 1 } }),
+        text: async () => "",
+      };
+    };
+
+    const customHeader = createLiteLLMModelAdapter({
+      baseUrl: "http://127.0.0.1:4000",
+      model: "default",
+      extraHeaders: { traceparent: "00-11111111111111111111111111111111-2222222222222222-01" },
+      fetchImpl,
+    });
+    const disabled = createLiteLLMModelAdapter({
+      baseUrl: "http://127.0.0.1:4000",
+      model: "default",
+      propagateTraceparent: false,
+      fetchImpl,
+    });
+
+    await customHeader([{ role: "user", content: "hi" }], makeCtx());
+    await disabled([{ role: "user", content: "hi" }], makeCtx());
+
+    assert.equal(
+      seenHeaders[0]?.traceparent,
+      "00-11111111111111111111111111111111-2222222222222222-01",
+    );
+    assert.equal(seenHeaders[1]?.traceparent, undefined);
+  });
+
+  it("parseCliArgs skips standalone '--' separator so pnpm smoke keeps default or custom prompt", () => {
+    const withDefault = parseCliArgs(["--", "--provider=litellm"]);
+    assert.equal(withDefault.provider, "litellm");
+    assert.equal(
+      withDefault.prompt,
+      "Reply in one concise sentence confirming the durable Pi bridge smoke run worked.",
+    );
+
+    const withPrompt = parseCliArgs(["--", "--provider=litellm", "hello", "world"]);
+    assert.equal(withPrompt.provider, "litellm");
+    assert.equal(withPrompt.prompt, "hello world");
   });
 
   it("resolveModelAdapterFromEnv supports explicit overrides and auto-detects all 5 credit lanes", () => {

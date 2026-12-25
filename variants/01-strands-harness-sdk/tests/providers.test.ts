@@ -5,6 +5,7 @@ import {
   createGeminiModelAdapter,
   createOpenAICompatModelAdapter,
   createTurnContext,
+  formatW3cTraceparent,
 } from "../src/index.ts";
 
 describe("Variant 01: Gemini (Google AI Studio), Claude (Anthropic), and OpenAI-compat ModelAdapters", () => {
@@ -100,5 +101,76 @@ describe("Variant 01: Gemini (Google AI Studio), Claude (Anthropic), and OpenAI-
     const out = await adapter([{ role: "user", content: "PING" }], createTurnContext());
     assert.equal(out.text, "PONG");
     assert.equal(out.tokensUsed, 12);
+  });
+
+  it("formats W3C traceparent deterministically and preserves valid UUID/32-hex trace IDs", () => {
+    const re = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
+    const uuidHeader = formatW3cTraceparent("12345678-1234-5678-9abc-def012345678", "sess:1:m");
+    assert.match(uuidHeader, re);
+    assert.ok(uuidHeader.startsWith("00-12345678123456789abcdef012345678-"));
+
+    const derivedA = formatW3cTraceparent("trace-smoke-1", "sess:1:m");
+    const derivedB = formatW3cTraceparent("trace-smoke-1", "sess:1:m");
+    const derivedC = formatW3cTraceparent("trace-smoke-1", "sess:2:m");
+    assert.match(derivedA, re);
+    assert.equal(derivedA, derivedB);
+    assert.notEqual(derivedA, derivedC);
+
+    const zeroFallback = formatW3cTraceparent("00000000000000000000000000000000", "sess:1:m");
+    assert.match(zeroFallback, re);
+    assert.equal(zeroFallback.startsWith("00-00000000000000000000000000000000-"), false);
+  });
+
+  it("normalizes /v1 URLs, emits traceparent by default, honors extraHeaders override, and can disable propagation", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const fetchImpl = async (url: string, init?: { headers?: Record<string, string> }) => {
+      seen.push({ url, headers: init?.headers ?? {} });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { choices: [{ message: { content: "OK" } }], usage: { total_tokens: 5 } };
+        },
+        async text() {
+          return "";
+        },
+      };
+    };
+
+    const bare = createOpenAICompatModelAdapter({
+      baseUrl: "http://127.0.0.1:8000/",
+      model: "default",
+      fetchImpl,
+    });
+    const withV1 = createOpenAICompatModelAdapter({
+      baseUrl: "http://127.0.0.1:8000/v1/",
+      model: "default",
+      extraHeaders: { traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01" },
+      fetchImpl,
+    });
+    const withFull = createOpenAICompatModelAdapter({
+      baseUrl: "http://127.0.0.1:8000/v1/chat/completions",
+      model: "default",
+      propagateTraceparent: false,
+      fetchImpl,
+    });
+
+    const ctx = createTurnContext({ traceId: "trace-abc-123", sessionId: "s-1", turn: 1 });
+    await bare([{ role: "user", content: "hi" }], ctx);
+    await withV1([{ role: "user", content: "hi" }], ctx);
+    await withFull([{ role: "user", content: "hi" }], ctx);
+
+    assert.equal(seen[0]?.url, "http://127.0.0.1:8000/v1/chat/completions");
+    assert.match(seen[0]?.headers.traceparent ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    assert.equal(seen[0]?.headers.traceparent, formatW3cTraceparent("trace-abc-123", "s-1:1:default"));
+
+    assert.equal(seen[1]?.url, "http://127.0.0.1:8000/v1/chat/completions");
+    assert.equal(
+      seen[1]?.headers.traceparent,
+      "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+    );
+
+    assert.equal(seen[2]?.url, "http://127.0.0.1:8000/v1/chat/completions");
+    assert.equal(seen[2]?.headers.traceparent, undefined);
   });
 });
