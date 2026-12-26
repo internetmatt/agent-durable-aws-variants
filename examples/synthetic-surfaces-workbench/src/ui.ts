@@ -81,11 +81,11 @@ export function renderWorkbenchHtml(): string {
   }
   .badge.amber { background: var(--amber); color: #111; }
   main { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; }
-  .split { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; flex: 1; min-height: 0; }
-  @media (max-width: 960px) { .split { grid-template-columns: 1fr; } }
+  .split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 12px; flex: 1; min-height: 0; }
+  @media (max-width: 960px) { .split { grid-template-columns: minmax(0, 1fr); } }
   .surface {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-    display: flex; flex-direction: column; overflow: hidden; min-height: 360px;
+    display: flex; flex-direction: column; overflow: hidden; min-height: 360px; min-width: 0;
   }
   .surface-head {
     padding: 8px 12px; border-bottom: 1px solid var(--border);
@@ -127,13 +127,14 @@ export function renderWorkbenchHtml(): string {
   }
   .thread-item { font-size: 12px; color: #cbd5e1; }
   .composer {
-    border-top: 1px solid var(--border); padding: 8px; display: flex; gap: 6px; background: #10141d;
+    border-top: 1px solid var(--border); padding: 8px; display: flex; gap: 6px; background: #10141d; min-width: 0;
   }
+  .composer button { flex: 0 0 auto; white-space: nowrap; }
   input, select, textarea {
     background: #0d1016; border: 1px solid var(--border); color: var(--text);
     border-radius: 6px; padding: 6px 8px; font-size: 12px;
   }
-  input[type="text"], textarea { flex: 1; }
+  input[type="text"], textarea { flex: 1 1 auto; min-width: 0; }
   .embed {
     margin-top: 8px; background: #232736; border-radius: 6px; padding: 10px;
     border-left: 4px solid var(--amber);
@@ -503,10 +504,10 @@ function renderProjectoWeb() {
       runsHtml +
       '<div style="font-size:12px;font-weight:700;margin-top:8px;color:var(--muted)">Memory Store</div>' +
       memHtml +
-      '<div style="display:flex;gap:6px">' +
-        '<input id="memNs" type="text" style="flex:0 0 110px" value="ops" placeholder="namespace" />' +
-        '<input id="memText" type="text" placeholder="Add memory note..." onkeydown="if(event.key===\'Enter\')addMemoryNote()" />' +
-        '<button onclick="addMemoryNote()">Save</button>' +
+      '<div style="display:flex;gap:6px;min-width:0">' +
+        '<input id="memNs" type="text" style="flex:0 1 88px;min-width:64px;max-width:110px" value="ops" placeholder="namespace" />' +
+        '<input id="memText" type="text" style="min-width:0;flex:1 1 auto" placeholder="Add memory note..." onkeydown="if(event.key===\'Enter\')addMemoryNote()" />' +
+        '<button style="flex:0 0 auto;white-space:nowrap" onclick="addMemoryNote()">Save</button>' +
       '</div>' +
     '</div>' +
     '<div class="composer">' +
